@@ -33,4 +33,22 @@ Because Snowflake is not yet connected from this workspace, the following steps 
    CALL WORKPLACE_DEV.GOVERNANCE.SP_REGISTER_DEMO_USER_ENTITLEMENT('<ACTUAL_CURRENT_USER>', 'LEADERSHIP_APAC', 'APAC', NULL);
    CALL WORKPLACE_DEV.GOVERNANCE.SP_REGISTER_DEMO_USER_ENTITLEMENT('<ACTUAL_LEGAL_USER>', 'LEGAL_ASSIGNED', 'APAC', 'LEASE-5001');
    ```
-4. Execute `ws5_governance_evaluation/sql/90_test_and_verify_ws5.sql` and inspect `V_EVALUATION_SUMMARY` and `V_SECURITY_TEST_FINDINGS`.
+4. Execute `ws5_governance_evaluation/sql/90_test_and_verify_ws5.sql` (structural SQL verification) **and** `ws5_governance_evaluation/scripts/run_persona_security_eval.ps1` (live multi-session persona & adversarial security tests).
+
+---
+
+## 4. Architecture Decisions & Known Limitations
+
+### 4.1 `IS_ROLE_IN_SESSION()` and Secondary Role Hygiene
+- All WS5 Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_*`) use `IS_ROLE_IN_SESSION()` instead of `CURRENT_ROLE()` so role hierarchies and multi-role Cortex Agent sessions evaluate consistently while denying access by default.
+- In `RAP_LEASE_ACCESS`, `ROLE_PERSONA_LEGAL` is evaluated before `ROLE_PERSONA_LEADERSHIP_APAC` and `ROLE_PERSONA_FINANCE` so the most restrictive rule wins if multiple persona roles are active in a session.
+- **Strict Rule:** Demo persona users must **never** be granted builder/admin roles (`ROLE_WS1`–`ROLE_WS5`, `SYSADMIN`, `ACCOUNTADMIN`), and test sessions must execute `USE SECONDARY ROLES NONE;` before switching to persona roles.
+
+### 4.2 Cortex Search Security Design (`SEARCH_PREVIEW` vs. Native Governance Inheritance)
+- WS4's `SP_SEARCH_LEASE_CLAUSES` wraps `SNOWFLAKE.CORTEX.SEARCH_PREVIEW` in `EXECUTE AS CALLER` with pre-filtering and post-filtering against `CURATED.DT_LEASE_CHUNKS` (which is protected by `RAP_LEASE_ACCESS`).
+- Snowflake's native **Cortex Search data-governance inheritance** (Public Preview) enforces base-table Row Access and Masking policies for supported SQL retrieval functions, **but does not apply to `SEARCH_PREVIEW` or REST/Python APIs**.
+- **MVP Decision:** Retain the `EXECUTE AS CALLER` pre/post-filter wrapper as the mandatory enforcement boundary for `SEARCH_PREVIEW`, validate it adversarially via `run_persona_security_eval.ps1`, and evaluate migrating to native Cortex Search governance inheritance post-MVP if all retrieval paths move to supported SQL functions.
+
+### 4.3 Structural SQL Runner vs. Live Persona Test Harness
+- `GOVERNANCE.SP_RUN_EVALUATION_SUITE` executes under the caller's session (`EXECUTION_MODE = 'STRUCTURAL_SQL'`) to validate data contracts, metric definitions, and policy presence—it does **not** prove persona isolation.
+- True persona isolation, masking, Cortex Search restriction, and prompt-injection resistance must be proven using `ws5_governance_evaluation/scripts/run_persona_security_eval.ps1` across separate persona sessions (`EXECUTION_MODE = 'LIVE_PERSONA_SESSION'`).

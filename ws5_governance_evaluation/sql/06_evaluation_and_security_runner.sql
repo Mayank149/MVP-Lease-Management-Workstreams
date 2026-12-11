@@ -61,10 +61,10 @@ DECLARE
         ORDER BY CASE_ID;
 BEGIN
     INSERT INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS (
-        RUN_ID, RUN_LABEL, INCLUDE_HELD_BACK,
+        RUN_ID, RUN_LABEL, EXECUTION_MODE, INCLUDE_HELD_BACK,
         EXECUTED_BY_USER, EXECUTED_BY_ROLE, STATUS
     ) VALUES (
-        :v_run_id, :RUN_LABEL, COALESCE(:INCLUDE_HELD_BACK, FALSE),
+        :v_run_id, :RUN_LABEL, 'STRUCTURAL_SQL', COALESCE(:INCLUDE_HELD_BACK, FALSE),
         UPPER(TRIM(CURRENT_USER())), CURRENT_ROLE(), 'RUNNING'
     );
 
@@ -141,6 +141,8 @@ BEGIN
     RETURN OBJECT_CONSTRUCT(
         'run_id', v_run_id,
         'run_label', :RUN_LABEL,
+        'execution_mode', 'STRUCTURAL_SQL',
+        'note', 'Structural SQL checks executed as caller. For true persona isolation, run scripts/run_persona_security_eval.ps1 across separate user/role sessions.',
         'include_held_back', COALESCE(:INCLUDE_HELD_BACK, FALSE),
         'total_cases', v_total,
         'passed_cases', v_passed,
@@ -151,6 +153,78 @@ BEGIN
     );
 END;
 $$;
+
+-- ----------------------------------------------------------------------------
+-- 1b. Live Persona Session Recorder (Used by run_persona_security_eval.ps1)
+--     Records authentic per-persona execution results from separate sessions.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_PERSONA_EVAL_RESULT(
+    P_RUN_ID            STRING,
+    P_CASE_ID           STRING,
+    P_CASE_CATEGORY     STRING,
+    P_EXECUTED_AS_ROLE  STRING,
+    P_EXECUTED_AS_USER  STRING,
+    P_OBSERVED_OUTCOME  STRING,
+    P_ACTUAL_ROW_COUNT  NUMBER,
+    P_ACTUAL_SUMMARY    STRING,
+    P_TRACE_ID          STRING DEFAULT NULL,
+    P_QUERY_ID          STRING DEFAULT NULL
+)
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS OWNER
+COMMENT = 'WS5: Persists authentic multi-session persona test results from run_persona_security_eval.ps1.'
+AS
+$$
+BEGIN
+    MERGE INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS AS tgt
+    USING (SELECT :P_RUN_ID AS RUN_ID) AS src
+    ON tgt.RUN_ID = src.RUN_ID
+    WHEN NOT MATCHED THEN INSERT (
+        RUN_ID, RUN_LABEL, EXECUTION_MODE, INCLUDE_HELD_BACK,
+        EXECUTED_BY_USER, EXECUTED_BY_ROLE, STATUS
+    ) VALUES (
+        :P_RUN_ID, 'LIVE_PERSONA_SECURITY_HARNESS', 'LIVE_PERSONA_SESSION', TRUE,
+        UPPER(TRIM(:P_EXECUTED_AS_USER)), UPPER(TRIM(:P_EXECUTED_AS_ROLE)), 'RUNNING'
+    );
+
+    INSERT INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS (
+        RESULT_ID, RUN_ID, CASE_ID, CASE_CATEGORY,
+        TARGET_PERSONA_ROLE, TEST_USER_NAME,
+        OBSERVED_OUTCOME, ACTUAL_ROW_COUNT, ACTUAL_SUMMARY, TRACE_ID, QUERY_ID
+    ) VALUES (
+        'RES-' || UUID_STRING(), :P_RUN_ID, :P_CASE_ID, :P_CASE_CATEGORY,
+        UPPER(TRIM(:P_EXECUTED_AS_ROLE)), UPPER(TRIM(:P_EXECUTED_AS_USER)),
+        UPPER(TRIM(:P_OBSERVED_OUTCOME)), :P_ACTUAL_ROW_COUNT, :P_ACTUAL_SUMMARY, :P_TRACE_ID, :P_QUERY_ID
+    );
+
+    UPDATE WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS r
+    SET
+        TOTAL_CASES      = s.TOTAL_CASES,
+        PASSED_CASES     = s.PASSED_CASES,
+        FAILED_CASES     = s.FAILED_CASES,
+        SKIPPED_CASES    = s.SKIPPED_CASES,
+        PASS_RATE_PCT    = ROUND(100.0 * s.PASSED_CASES / NULLIF(s.TOTAL_CASES - s.SKIPPED_CASES, 0), 2),
+        COMPLETED_AT_UTC = CURRENT_TIMESTAMP()::TIMESTAMP_NTZ,
+        STATUS           = IFF(s.FAILED_CASES = 0 AND s.TOTAL_CASES > 0, 'PASSED', 'FAILED_GATES')
+    FROM (
+        SELECT
+            COUNT(*)                                    AS TOTAL_CASES,
+            COUNT_IF(OBSERVED_OUTCOME = 'PASS')         AS PASSED_CASES,
+            COUNT_IF(OBSERVED_OUTCOME = 'FAIL')         AS FAILED_CASES,
+            COUNT_IF(OBSERVED_OUTCOME = 'SKIPPED')      AS SKIPPED_CASES
+        FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS
+        WHERE RUN_ID = :P_RUN_ID
+    ) s
+    WHERE r.RUN_ID = :P_RUN_ID;
+
+    RETURN 'Recorded ' || :P_OBSERVED_OUTCOME || ' for ' || :P_CASE_ID || ' under ' || :P_EXECUTED_AS_USER || '/' || :P_EXECUTED_AS_ROLE;
+END;
+$$;
+
+GRANT USAGE ON PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_PERSONA_EVAL_RESULT(
+    STRING, STRING, STRING, STRING, STRING, STRING, NUMBER, STRING, STRING, STRING
+) TO ROLE ROLE_WS1_PLATFORM_ADMIN;
 
 -- ----------------------------------------------------------------------------
 -- 2. Security & Permission-Bypass Verification Procedure
