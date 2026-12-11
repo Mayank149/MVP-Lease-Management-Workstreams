@@ -1,0 +1,6 @@
+space_record_id,site_name,floor_description,floor_code,total_desks,bookable_desks,effective_date
+SPACE-7781,Tower A,Level 7,MEL-A-07,48,42,2026-01-01
+SPACE-7782,Tower A,Level 8,MEL-A-08,36,32,2026-01-01
+BLDC-003-L03,Building C,Floor 3,BLDG-C-L3,24,20,2026/01/01
+SPACE-7781,Tower A,L7,MEL-A-07,50,44,2026-12-01
+SPACE-9000,Tower D,Level 2,TWR-D-02,,18,2026-04-01

@@ -1,0 +1,9 @@
+desk_code,floor_ref,building_label,floor_label,desk_status
+D-101,F-07,Tower A,Level 7,ACTIVE
+D-102,F-07,Tower A,Level 7,active
+D-103,F-07,Tower A,L7,IN_USE
+D-104,F-07,Tower A,Level 7,ACTIVE
+D-201,FLOOR-8,Tower A,Level 8,ACTIVE
+D-202,FLOOR-8,Tower A,Level Eight,ACTIVE
+D-301,C-L3,Building C,Floor 3,ACTIVE
+D-302,C-L3,Building C,Floor 3,OUT_OF_SERVICE

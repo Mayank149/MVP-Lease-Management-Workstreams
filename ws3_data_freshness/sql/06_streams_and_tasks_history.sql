@@ -1,0 +1,472 @@
+-- ============================================================================
+-- WS3 (Pawani · Data and Freshness)
+-- File: 06_streams_and_tasks_history.sql
+-- Purpose: Use Snowflake Streams & Tasks ONLY where custom historical SCD2
+--          processing is genuinely required (and not redundant with Dynamic Tables):
+--            1. CURATED.LEASE_RENT_HISTORY     <- STR_LEASE_RECORDS_RENT  + TSK_SYNC_LEASE_RENT_HISTORY
+--            2. CURATED.LEASE_STAGE_HISTORY    <- STR_LEASE_RECORDS_STAGE + TSK_SYNC_LEASE_STAGE_HISTORY
+--            3. CURATED.SPACE_CAPACITY_HISTORY <- STR_SPACE_MASTER_HIST   + TSK_SYNC_SPACE_CAPACITY_HISTORY
+--            4. Controlled Synthetic Event Simulator (SQL Stored Proc + SUSPENDED demo task)
+--
+-- Note: Uses pure Snowflake SQL & SQL Scripting (no Python/Snowpark).
+-- Required Role: ROLE_WS3_DATA (Tasks require EXECUTE TASK ON ACCOUNT from script 00)
+-- ============================================================================
+
+USE ROLE ROLE_WS3_DATA;
+USE WAREHOUSE WH_WORKPLACE_ETL_XS;
+USE DATABASE WORKPLACE_DEV;
+
+-- ============================================================================
+-- PART A: Historical SCD Type 2 Target Tables (WORKPLACE_DEV.CURATED)
+-- ============================================================================
+
+-- 1. Lease Rent History (SCD Type 2)
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY (
+    RENT_HISTORY_ID    STRING DEFAULT UUID_STRING(),
+    LEASE_NUMBER       STRING NOT NULL,
+    PROPERTY_CODE      STRING,
+    PROPERTY_NAME      STRING,
+    CURRENCY_CODE      STRING,
+    MONTHLY_RENT       NUMBER(12,2),
+    ANNUAL_RENT        NUMBER(14,2),
+    COMMENCEMENT_DATE  DATE,
+    EXPIRY_DATE        DATE,
+    VALID_FROM         DATE NOT NULL,
+    VALID_TO           DATE,
+    IS_CURRENT         BOOLEAN NOT NULL,
+    RECORD_HASH        STRING NOT NULL,
+    CREATED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    UPDATED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+CHANGE_TRACKING = TRUE
+COMMENT = 'WS3 CURATED: SCD Type 2 lease rent history maintained via Stream + Task.';
+
+-- 2. Lease Stage History (SCD Type 2)
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY (
+    STAGE_HISTORY_ID   STRING DEFAULT UUID_STRING(),
+    LEASE_NUMBER       STRING NOT NULL,
+    PROPERTY_CODE      STRING,
+    STAGE_NAME         STRING NOT NULL,
+    VALID_FROM         DATE NOT NULL,
+    VALID_TO           DATE,
+    IS_CURRENT         BOOLEAN NOT NULL,
+    RECORD_HASH        STRING NOT NULL,
+    CREATED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    UPDATED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+CHANGE_TRACKING = TRUE
+COMMENT = 'WS3 CURATED: SCD Type 2 lease stage history maintained via Stream + Task.';
+
+-- 3. Space Capacity History (SCD Type 2)
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY (
+    SPACE_HISTORY_ID         STRING DEFAULT UUID_STRING(),
+    SPACE_RECORD_ID          STRING NOT NULL,
+    SOURCE_SITE_NAME         STRING,
+    SOURCE_FLOOR_DESCRIPTION STRING,
+    SOURCE_FLOOR_CODE        STRING,
+    TOTAL_DESKS              NUMBER(10,0),
+    BOOKABLE_DESKS           NUMBER(10,0),
+    VALID_FROM               DATE NOT NULL,
+    VALID_TO                 DATE,
+    IS_CURRENT               BOOLEAN NOT NULL,
+    RECORD_HASH              STRING NOT NULL,
+    CREATED_AT               TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    UPDATED_AT               TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+CHANGE_TRACKING = TRUE
+COMMENT = 'WS3 CURATED: SCD Type 2 space capacity history maintained via Stream + Task.';
+
+-- ============================================================================
+-- PART B: Streams on RAW Source Tables (Append-Only for Ingestion Tracking)
+-- ============================================================================
+
+CREATE STREAM IF NOT EXISTS WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_RENT
+  ON TABLE WORKPLACE_DEV.RAW.LEASE_RECORDS
+  APPEND_ONLY = TRUE
+  SHOW_INITIAL_ROWS = TRUE
+  COMMENT = 'WS3: Stream capturing new/updated lease records for LEASE_RENT_HISTORY.';
+
+CREATE STREAM IF NOT EXISTS WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_STAGE
+  ON TABLE WORKPLACE_DEV.RAW.LEASE_RECORDS
+  APPEND_ONLY = TRUE
+  SHOW_INITIAL_ROWS = TRUE
+  COMMENT = 'WS3: Stream capturing new/updated lease records for LEASE_STAGE_HISTORY.';
+
+CREATE STREAM IF NOT EXISTS WORKPLACE_DEV.RAW.STR_SPACE_MASTER_HIST
+  ON TABLE WORKPLACE_DEV.RAW.SPACE_MASTER
+  APPEND_ONLY = TRUE
+  SHOW_INITIAL_ROWS = TRUE
+  COMMENT = 'WS3: Stream capturing new/updated space capacity records for SPACE_CAPACITY_HISTORY.';
+
+-- ============================================================================
+-- PART C: Pure SQL Stored Procedures Consuming Streams (Idempotent SCD2 Logic)
+--         Handles duplicate casing (In Review vs IN_REVIEW), numeric formatting,
+--         and out-of-order / late-arriving historical updates cleanly.
+-- ============================================================================
+
+-- 1. Rent History Processor
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_RENT_HISTORY()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+DECLARE
+    v_rows_inserted NUMBER DEFAULT 0;
+BEGIN
+    CREATE OR REPLACE TEMPORARY TABLE WORKPLACE_DEV.CURATED._TMP_RENT_STAGE AS
+    WITH incoming AS (
+        SELECT
+            UPPER(TRIM(LEASE_NUMBER))                               AS LEASE_NUMBER,
+            UPPER(TRIM(PROPERTY_CODE))                              AS PROPERTY_CODE,
+            TRIM(PROPERTY_NAME)                                     AS PROPERTY_NAME,
+            UPPER(TRIM(CURRENCY_CODE))                              AS CURRENCY_CODE,
+            TRY_TO_NUMBER(REPLACE(TRIM(MONTHLY_RENT), ',', ''), 12, 2) AS MONTHLY_RENT,
+            ROUND(TRY_TO_NUMBER(REPLACE(TRIM(MONTHLY_RENT), ',', ''), 12, 2) * 12, 2) AS ANNUAL_RENT,
+            COALESCE(
+                TRY_TO_DATE(TRIM(COMMENCEMENT_DATE), 'YYYY-MM-DD'),
+                TRY_TO_DATE(TRIM(COMMENCEMENT_DATE), 'YYYY/MM/DD')
+            )                                                       AS COMMENCEMENT_DATE,
+            COALESCE(
+                TRY_TO_DATE(TRIM(EXPIRY_DATE), 'YYYY-MM-DD'),
+                TRY_TO_DATE(TRIM(EXPIRY_DATE), 'YYYY/MM/DD')
+            )                                                       AS EXPIRY_DATE,
+            COALESCE(
+                TRY_TO_DATE(TRIM(RECORD_UPDATED_ON), 'YYYY-MM-DD'),
+                TRY_TO_DATE(TRIM(RECORD_UPDATED_ON), 'YYYY/MM/DD'),
+                CURRENT_DATE()
+            )                                                       AS EFFECTIVE_DATE,
+            _INGESTED_AT,
+            _FILE_ROW_NUMBER
+        FROM WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_RENT
+        WHERE METADATA$ACTION = 'INSERT'
+          AND NULLIF(TRIM(LEASE_NUMBER), '') IS NOT NULL
+    ),
+    deduped AS (
+        SELECT
+            *,
+            SHA2(
+                COALESCE(CURRENCY_CODE, '') || '|' ||
+                COALESCE(TO_VARCHAR(MONTHLY_RENT), '') || '|' ||
+                COALESCE(TO_VARCHAR(EXPIRY_DATE), ''),
+                256
+            ) AS RECORD_HASH
+        FROM incoming
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY LEASE_NUMBER, EFFECTIVE_DATE, RECORD_HASH
+            ORDER BY _INGESTED_AT DESC, _FILE_ROW_NUMBER DESC
+        ) = 1
+    )
+    SELECT * FROM deduped;
+
+    -- Insert any new distinct effective-dated versions from stream
+    INSERT INTO WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY (
+        LEASE_NUMBER, PROPERTY_CODE, PROPERTY_NAME, CURRENCY_CODE,
+        MONTHLY_RENT, ANNUAL_RENT, COMMENCEMENT_DATE, EXPIRY_DATE,
+        VALID_FROM, VALID_TO, IS_CURRENT, RECORD_HASH
+    )
+    SELECT
+        s.LEASE_NUMBER, s.PROPERTY_CODE, s.PROPERTY_NAME, s.CURRENCY_CODE,
+        s.MONTHLY_RENT, s.ANNUAL_RENT, s.COMMENCEMENT_DATE, s.EXPIRY_DATE,
+        s.EFFECTIVE_DATE, NULL, FALSE, s.RECORD_HASH
+    FROM WORKPLACE_DEV.CURATED._TMP_RENT_STAGE AS s
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY AS e
+        WHERE e.LEASE_NUMBER = s.LEASE_NUMBER
+          AND e.VALID_FROM = s.EFFECTIVE_DATE
+          AND e.RECORD_HASH = s.RECORD_HASH
+    );
+
+    v_rows_inserted := SQLROWCOUNT;
+
+    -- Recompute contiguous VALID_TO and IS_CURRENT for affected leases
+    -- (handles both forward updates and out-of-order / late-arriving records)
+    MERGE INTO WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY AS tgt
+    USING (
+        SELECT
+            RENT_HISTORY_ID,
+            DATEADD(
+                'DAY', -1,
+                LEAD(VALID_FROM) OVER (PARTITION BY LEASE_NUMBER ORDER BY VALID_FROM ASC, CREATED_AT ASC)
+            ) AS CALC_VALID_TO,
+            (LEAD(VALID_FROM) OVER (PARTITION BY LEASE_NUMBER ORDER BY VALID_FROM ASC, CREATED_AT ASC) IS NULL) AS CALC_IS_CURRENT
+        FROM WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY
+        WHERE LEASE_NUMBER IN (SELECT DISTINCT LEASE_NUMBER FROM WORKPLACE_DEV.CURATED._TMP_RENT_STAGE)
+    ) AS src
+    ON tgt.RENT_HISTORY_ID = src.RENT_HISTORY_ID
+    WHEN MATCHED AND (
+        tgt.VALID_TO IS DISTINCT FROM src.CALC_VALID_TO
+        OR tgt.IS_CURRENT IS DISTINCT FROM src.CALC_IS_CURRENT
+    ) THEN
+        UPDATE SET
+            tgt.VALID_TO   = src.CALC_VALID_TO,
+            tgt.IS_CURRENT = src.CALC_IS_CURRENT,
+            tgt.UPDATED_AT = CURRENT_TIMESTAMP();
+
+    DROP TABLE IF EXISTS WORKPLACE_DEV.CURATED._TMP_RENT_STAGE;
+    RETURN 'SP_SYNC_LEASE_RENT_HISTORY completed. Rows inserted: ' || v_rows_inserted;
+END;
+$$;
+
+-- 2. Stage History Processor
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_STAGE_HISTORY()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+DECLARE
+    v_rows_inserted NUMBER DEFAULT 0;
+BEGIN
+    CREATE OR REPLACE TEMPORARY TABLE WORKPLACE_DEV.CURATED._TMP_STAGE_STG AS
+    WITH incoming AS (
+        SELECT
+            UPPER(TRIM(LEASE_NUMBER))                            AS LEASE_NUMBER,
+            UPPER(TRIM(PROPERTY_CODE))                           AS PROPERTY_CODE,
+            UPPER(REGEXP_REPLACE(TRIM(STAGE_NAME), '\\s+', '_')) AS STAGE_NAME,
+            COALESCE(
+                TRY_TO_DATE(TRIM(RECORD_UPDATED_ON), 'YYYY-MM-DD'),
+                TRY_TO_DATE(TRIM(RECORD_UPDATED_ON), 'YYYY/MM/DD'),
+                CURRENT_DATE()
+            )                                                    AS EFFECTIVE_DATE,
+            _INGESTED_AT,
+            _FILE_ROW_NUMBER
+        FROM WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_STAGE
+        WHERE METADATA$ACTION = 'INSERT'
+          AND NULLIF(TRIM(LEASE_NUMBER), '') IS NOT NULL
+    ),
+    deduped AS (
+        SELECT
+            *,
+            SHA2(COALESCE(STAGE_NAME, ''), 256) AS RECORD_HASH
+        FROM incoming
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY LEASE_NUMBER, EFFECTIVE_DATE, RECORD_HASH
+            ORDER BY _INGESTED_AT DESC, _FILE_ROW_NUMBER DESC
+        ) = 1
+    )
+    SELECT * FROM deduped;
+
+    INSERT INTO WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY (
+        LEASE_NUMBER, PROPERTY_CODE, STAGE_NAME,
+        VALID_FROM, VALID_TO, IS_CURRENT, RECORD_HASH
+    )
+    SELECT
+        s.LEASE_NUMBER, s.PROPERTY_CODE, s.STAGE_NAME,
+        s.EFFECTIVE_DATE, NULL, FALSE, s.RECORD_HASH
+    FROM WORKPLACE_DEV.CURATED._TMP_STAGE_STG AS s
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY AS e
+        WHERE e.LEASE_NUMBER = s.LEASE_NUMBER
+          AND e.VALID_FROM = s.EFFECTIVE_DATE
+          AND e.RECORD_HASH = s.RECORD_HASH
+    );
+
+    v_rows_inserted := SQLROWCOUNT;
+
+    MERGE INTO WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY AS tgt
+    USING (
+        SELECT
+            STAGE_HISTORY_ID,
+            DATEADD(
+                'DAY', -1,
+                LEAD(VALID_FROM) OVER (PARTITION BY LEASE_NUMBER ORDER BY VALID_FROM ASC, CREATED_AT ASC)
+            ) AS CALC_VALID_TO,
+            (LEAD(VALID_FROM) OVER (PARTITION BY LEASE_NUMBER ORDER BY VALID_FROM ASC, CREATED_AT ASC) IS NULL) AS CALC_IS_CURRENT
+        FROM WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY
+        WHERE LEASE_NUMBER IN (SELECT DISTINCT LEASE_NUMBER FROM WORKPLACE_DEV.CURATED._TMP_STAGE_STG)
+    ) AS src
+    ON tgt.STAGE_HISTORY_ID = src.STAGE_HISTORY_ID
+    WHEN MATCHED AND (
+        tgt.VALID_TO IS DISTINCT FROM src.CALC_VALID_TO
+        OR tgt.IS_CURRENT IS DISTINCT FROM src.CALC_IS_CURRENT
+    ) THEN
+        UPDATE SET
+            tgt.VALID_TO   = src.CALC_VALID_TO,
+            tgt.IS_CURRENT = src.CALC_IS_CURRENT,
+            tgt.UPDATED_AT = CURRENT_TIMESTAMP();
+
+    DROP TABLE IF EXISTS WORKPLACE_DEV.CURATED._TMP_STAGE_STG;
+    RETURN 'SP_SYNC_LEASE_STAGE_HISTORY completed. Rows inserted: ' || v_rows_inserted;
+END;
+$$;
+
+-- 3. Space Capacity History Processor
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.CURATED.SP_SYNC_SPACE_CAPACITY_HISTORY()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+DECLARE
+    v_rows_inserted NUMBER DEFAULT 0;
+BEGIN
+    CREATE OR REPLACE TEMPORARY TABLE WORKPLACE_DEV.CURATED._TMP_SPACE_STG AS
+    WITH incoming AS (
+        SELECT
+            UPPER(TRIM(SPACE_RECORD_ID))                            AS SPACE_RECORD_ID,
+            TRIM(SITE_NAME)                                         AS SOURCE_SITE_NAME,
+            TRIM(FLOOR_DESCRIPTION)                                 AS SOURCE_FLOOR_DESCRIPTION,
+            UPPER(TRIM(FLOOR_CODE))                                 AS SOURCE_FLOOR_CODE,
+            TRY_TO_NUMBER(TRIM(TOTAL_DESKS), 10, 0)                 AS TOTAL_DESKS,
+            TRY_TO_NUMBER(TRIM(BOOKABLE_DESKS), 10, 0)              AS BOOKABLE_DESKS,
+            COALESCE(
+                TRY_TO_DATE(TRIM(EFFECTIVE_DATE), 'YYYY-MM-DD'),
+                TRY_TO_DATE(TRIM(EFFECTIVE_DATE), 'YYYY/MM/DD'),
+                TRY_TO_DATE(TRIM(EFFECTIVE_DATE), 'DD/MM/YYYY'),
+                CURRENT_DATE()
+            )                                                       AS EFFECTIVE_DATE,
+            _INGESTED_AT,
+            _FILE_ROW_NUMBER
+        FROM WORKPLACE_DEV.RAW.STR_SPACE_MASTER_HIST
+        WHERE METADATA$ACTION = 'INSERT'
+          AND NULLIF(TRIM(SPACE_RECORD_ID), '') IS NOT NULL
+    ),
+    deduped AS (
+        SELECT
+            *,
+            SHA2(
+                COALESCE(TO_VARCHAR(TOTAL_DESKS), '') || '|' ||
+                COALESCE(TO_VARCHAR(BOOKABLE_DESKS), '') || '|' ||
+                COALESCE(SOURCE_FLOOR_CODE, ''),
+                256
+            ) AS RECORD_HASH
+        FROM incoming
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY SPACE_RECORD_ID, EFFECTIVE_DATE, RECORD_HASH
+            ORDER BY _INGESTED_AT DESC, _FILE_ROW_NUMBER DESC
+        ) = 1
+    )
+    SELECT * FROM deduped;
+
+    INSERT INTO WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY (
+        SPACE_RECORD_ID, SOURCE_SITE_NAME, SOURCE_FLOOR_DESCRIPTION, SOURCE_FLOOR_CODE,
+        TOTAL_DESKS, BOOKABLE_DESKS, VALID_FROM, VALID_TO, IS_CURRENT, RECORD_HASH
+    )
+    SELECT
+        s.SPACE_RECORD_ID, s.SOURCE_SITE_NAME, s.SOURCE_FLOOR_DESCRIPTION, s.SOURCE_FLOOR_CODE,
+        s.TOTAL_DESKS, s.BOOKABLE_DESKS, s.EFFECTIVE_DATE, NULL, FALSE, s.RECORD_HASH
+    FROM WORKPLACE_DEV.CURATED._TMP_SPACE_STG AS s
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY AS e
+        WHERE e.SPACE_RECORD_ID = s.SPACE_RECORD_ID
+          AND e.VALID_FROM = s.EFFECTIVE_DATE
+          AND e.RECORD_HASH = s.RECORD_HASH
+    );
+
+    v_rows_inserted := SQLROWCOUNT;
+
+    MERGE INTO WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY AS tgt
+    USING (
+        SELECT
+            SPACE_HISTORY_ID,
+            DATEADD(
+                'DAY', -1,
+                LEAD(VALID_FROM) OVER (PARTITION BY SPACE_RECORD_ID ORDER BY VALID_FROM ASC, CREATED_AT ASC)
+            ) AS CALC_VALID_TO,
+            (LEAD(VALID_FROM) OVER (PARTITION BY SPACE_RECORD_ID ORDER BY VALID_FROM ASC, CREATED_AT ASC) IS NULL) AS CALC_IS_CURRENT
+        FROM WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY
+        WHERE SPACE_RECORD_ID IN (SELECT DISTINCT SPACE_RECORD_ID FROM WORKPLACE_DEV.CURATED._TMP_SPACE_STG)
+    ) AS src
+    ON tgt.SPACE_HISTORY_ID = src.SPACE_HISTORY_ID
+    WHEN MATCHED AND (
+        tgt.VALID_TO IS DISTINCT FROM src.CALC_VALID_TO
+        OR tgt.IS_CURRENT IS DISTINCT FROM src.CALC_IS_CURRENT
+    ) THEN
+        UPDATE SET
+            tgt.VALID_TO   = src.CALC_VALID_TO,
+            tgt.IS_CURRENT = src.CALC_IS_CURRENT,
+            tgt.UPDATED_AT = CURRENT_TIMESTAMP();
+
+    DROP TABLE IF EXISTS WORKPLACE_DEV.CURATED._TMP_SPACE_STG;
+    RETURN 'SP_SYNC_SPACE_CAPACITY_HISTORY completed. Rows inserted: ' || v_rows_inserted;
+END;
+$$;
+
+-- ============================================================================
+-- PART D: Tasks Driven by Streams (Only Execute When Stream Has Data)
+-- ============================================================================
+
+CREATE TASK IF NOT EXISTS WORKPLACE_DEV.RAW.TSK_SYNC_LEASE_RENT_HISTORY
+  WAREHOUSE = WH_WORKPLACE_ETL_XS
+  SCHEDULE = '5 MINUTE'
+  WHEN SYSTEM$STREAM_HAS_DATA('WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_RENT')
+AS
+  CALL WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_RENT_HISTORY();
+
+CREATE TASK IF NOT EXISTS WORKPLACE_DEV.RAW.TSK_SYNC_LEASE_STAGE_HISTORY
+  WAREHOUSE = WH_WORKPLACE_ETL_XS
+  SCHEDULE = '5 MINUTE'
+  WHEN SYSTEM$STREAM_HAS_DATA('WORKPLACE_DEV.RAW.STR_LEASE_RECORDS_STAGE')
+AS
+  CALL WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_STAGE_HISTORY();
+
+CREATE TASK IF NOT EXISTS WORKPLACE_DEV.RAW.TSK_SYNC_SPACE_CAPACITY_HISTORY
+  WAREHOUSE = WH_WORKPLACE_ETL_XS
+  SCHEDULE = '5 MINUTE'
+  WHEN SYSTEM$STREAM_HAS_DATA('WORKPLACE_DEV.RAW.STR_SPACE_MASTER_HIST')
+AS
+  CALL WORKPLACE_DEV.CURATED.SP_SYNC_SPACE_CAPACITY_HISTORY();
+
+-- Resume history tasks
+ALTER TASK WORKPLACE_DEV.RAW.TSK_SYNC_LEASE_RENT_HISTORY RESUME;
+ALTER TASK WORKPLACE_DEV.RAW.TSK_SYNC_LEASE_STAGE_HISTORY RESUME;
+ALTER TASK WORKPLACE_DEV.RAW.TSK_SYNC_SPACE_CAPACITY_HISTORY RESUME;
+
+-- Initial immediate backfill run so history tables are populated right away
+CALL WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_RENT_HISTORY();
+CALL WORKPLACE_DEV.CURATED.SP_SYNC_LEASE_STAGE_HISTORY();
+CALL WORKPLACE_DEV.CURATED.SP_SYNC_SPACE_CAPACITY_HISTORY();
+
+-- ============================================================================
+-- PART E: Controlled Synthetic Occupancy Simulator (Pure SQL · Suspended by Default)
+--         Per MVP Integration Plan Section 8.2: run ONLY during live testing/demo.
+-- ============================================================================
+
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.RAW.SP_SIMULATE_OCCUPANCY_BATCH()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+BEGIN
+    INSERT INTO WORKPLACE_DEV.RAW.SENSOR_READING (
+        EVENT_REF, DESK_CODE, FLOOR_CODE, EVENT_TIME, PRESENCE_VALUE, DEVICE_REF,
+        _INGESTED_AT, _SOURCE_FILE, _FILE_ROW_NUMBER
+    )
+    SELECT
+        'SIM-' || TO_CHAR(CURRENT_TIMESTAMP(), 'YYYYMMDDHH24MISS') || '-' || d.DESK_CODE,
+        d.DESK_CODE,
+        CASE d.FLOOR_REF
+            WHEN 'F-07' THEN 'FL-07'
+            ELSE d.FLOOR_REF
+        END,
+        TO_CHAR(CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP()), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        IFF(UNIFORM(1, 10, RANDOM()) <= 4, 'true', 'false'),
+        'sim-sensor-' || d.DESK_CODE,
+        CURRENT_TIMESTAMP(),
+        'SYNTHETIC_SIMULATOR',
+        ROW_NUMBER() OVER (ORDER BY d.DESK_CODE)
+    FROM WORKPLACE_DEV.RAW.DESK_INVENTORY AS d
+    WHERE UPPER(TRIM(d.DESK_STATUS)) <> 'OUT_OF_SERVICE'
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY UPPER(TRIM(d.DESK_CODE)) ORDER BY _INGESTED_AT DESC) = 1;
+
+    RETURN 'Simulated batch inserted into RAW.SENSOR_READING at ' || TO_VARCHAR(CURRENT_TIMESTAMP());
+END;
+$$;
+
+-- Optional scheduled simulator task — kept SUSPENDED by default for credit discipline
+CREATE TASK IF NOT EXISTS WORKPLACE_DEV.RAW.TSK_SIMULATE_OCCUPANCY_DEMO
+  WAREHOUSE = WH_WORKPLACE_ETL_XS
+  SCHEDULE = '1 MINUTE'
+  COMMENT = 'WS3 Demo Simulator: Keep SUSPENDED outside controlled live demos (Section 8.2).'
+AS
+  CALL WORKPLACE_DEV.RAW.SP_SIMULATE_OCCUPANCY_BATCH();
+
+-- Inspect history tables
+SELECT * FROM WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY ORDER BY LEASE_NUMBER, VALID_FROM;
+SELECT * FROM WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY ORDER BY LEASE_NUMBER, VALID_FROM;
+SELECT * FROM WORKPLACE_DEV.CURATED.SPACE_CAPACITY_HISTORY ORDER BY SPACE_RECORD_ID, VALID_FROM;
