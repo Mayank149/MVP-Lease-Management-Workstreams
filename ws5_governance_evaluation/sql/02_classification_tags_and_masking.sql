@@ -1,0 +1,209 @@
+-- ============================================================================
+-- WS5 (Mayank Bansal · Governance and Evaluation)
+-- File: 02_classification_tags_and_masking.sql
+-- Purpose:
+--   1. Create Snowflake Governance Tags (SENSITIVITY_LEVEL, DATA_DOMAIN,
+--      RETENTION_CLASS) in WORKPLACE_DEV.GOVERNANCE.
+--   2. Create and populate GOVERNANCE.DATA_CLASSIFICATION inventory table
+--      (incorporating WS3 sensitive-field candidates such as RAW.DESK_LOGON.PERSON_REF).
+--   3. Create Masking Policies for financial rent, landlord names, and
+--      synthetic personal identifiers (PERSON_REF).
+--   4. Apply tags and masking policies across RAW, CURATED, and REFERENCE.
+--
+-- Required Role: ROLE_WS5_GOVERNANCE (requires Enterprise Edition + APPLY TAG /
+--                APPLY MASKING POLICY ON ACCOUNT granted by WS1).
+-- ============================================================================
+
+USE ROLE ROLE_WS5_GOVERNANCE;
+USE WAREHOUSE WH_WORKPLACE_APP_XS;
+USE DATABASE WORKPLACE_DEV;
+USE SCHEMA GOVERNANCE;
+
+-- ----------------------------------------------------------------------------
+-- 1. Object Classification Tags
+-- ----------------------------------------------------------------------------
+CREATE TAG IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.TAG_SENSITIVITY_LEVEL
+    ALLOWED_VALUES 'PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED_PII'
+    COMMENT = 'WS5: Data sensitivity classification level.';
+
+CREATE TAG IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN
+    ALLOWED_VALUES 'OCCUPANCY', 'LEASING', 'FINANCIAL', 'DOCUMENT_CLAUSE', 'IDENTITY', 'AUDIT'
+    COMMENT = 'WS5: Business data domain classification.';
+
+CREATE TAG IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.TAG_RETENTION_CLASS
+    ALLOWED_VALUES 'RAW_30D', 'CURATED_365D', 'AUDIT_90D', 'EVAL_365D'
+    COMMENT = 'WS5: Data retention lifecycle policy.';
+
+-- ----------------------------------------------------------------------------
+-- 2. Data Classification Inventory Table (PDF Section 7.1)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION (
+    CLASSIFICATION_ID   STRING        NOT NULL,
+    SCHEMA_NAME         STRING        NOT NULL,
+    OBJECT_NAME         STRING        NOT NULL,
+    COLUMN_NAME         STRING        NOT NULL,
+    SENSITIVITY_LEVEL   STRING        NOT NULL,
+    DATA_DOMAIN         STRING        NOT NULL,
+    IS_PII              BOOLEAN       NOT NULL DEFAULT FALSE,
+    IS_FINANCIAL        BOOLEAN       NOT NULL DEFAULT FALSE,
+    PROTECTION_CONTROL  STRING        NOT NULL,
+    OWNER_WORKSTREAM    STRING        NOT NULL,
+    NOTES               STRING,
+    UPDATED_AT          TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_DATA_CLASSIFICATION PRIMARY KEY (CLASSIFICATION_ID)
+)
+COMMENT = 'WS5: Central sensitive-field classification catalog across WS1-WS5.';
+
+MERGE INTO WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION AS tgt
+USING (
+    SELECT * FROM VALUES
+        ('CLS-001', 'RAW',       'DESK_LOGON',                  'PERSON_REF',              'RESTRICTED_PII', 'IDENTITY',        TRUE,  FALSE, 'BLOCKED_FROM_PERSONAS + MP_MASK_PERSON_REF + OMITTED_IN_CURATED', 'WS3', 'Synthetic badge/logon identifier; never propagated to CURATED.'),
+        ('CLS-002', 'CURATED',   'DT_LEASES_CURRENT',           'MONTHLY_RENT',            'CONFIDENTIAL',   'FINANCIAL',       FALSE, TRUE,  'MP_MASK_RENT_12_2 + RAP_LEASE_NUMBER_ACCESS',                     'WS3', 'Masked for ROLE_PERSONA_LEGAL & ROLE_PERSONA_BASE.'),
+        ('CLS-003', 'CURATED',   'DT_LEASES_CURRENT',           'ANNUAL_RENT',             'CONFIDENTIAL',   'FINANCIAL',       FALSE, TRUE,  'MP_MASK_RENT_14_2 + RAP_LEASE_NUMBER_ACCESS',                     'WS3', 'Masked for ROLE_PERSONA_LEGAL & ROLE_PERSONA_BASE.'),
+        ('CLS-004', 'CURATED',   'LEASE_RENT_HISTORY',          'MONTHLY_RENT',            'CONFIDENTIAL',   'FINANCIAL',       FALSE, TRUE,  'MP_MASK_RENT_12_2 + RAP_LEASE_NUMBER_ACCESS',                     'WS3', 'SCD2 rent history protected by masking & row access.'),
+        ('CLS-005', 'CURATED',   'LEASE_RENT_HISTORY',          'ANNUAL_RENT',             'CONFIDENTIAL',   'FINANCIAL',       FALSE, TRUE,  'MP_MASK_RENT_14_2 + RAP_LEASE_NUMBER_ACCESS',                     'WS3', 'SCD2 annual rent protected by masking & row access.'),
+        ('CLS-006', 'CURATED',   'DT_LEASE_CHUNKS',             'CHUNK_TEXT',              'CONFIDENTIAL',   'DOCUMENT_CLAUSE', FALSE, FALSE, 'RAP_LEASE_NUMBER_ACCESS + CALLER_GOVERNED_SEARCH',                'WS3', 'Protected by RAP on DT_LEASE_CHUNKS and WS4 SP_SEARCH_LEASE_CLAUSES.'),
+        ('CLS-007', 'CURATED',   'DT_LEASE_DOCUMENTS_STRUCTURED','MONTHLY_RENT_EXTRACTED', 'CONFIDENTIAL',   'FINANCIAL',       FALSE, TRUE,  'RAP_LEASE_NUMBER_ACCESS',                                         'WS3', 'AI_PARSE_DOCUMENT extracted rent protected by RAP.'),
+        ('CLS-008', 'REFERENCE', 'LEASE_METADATA',              'LANDLORD',                'CONFIDENTIAL',   'LEASING',         FALSE, FALSE, 'MP_MASK_LANDLORD_NAME + RAP_LEASE_NUMBER_ACCESS',                 'WS2', 'Masked for ROLE_PERSONA_LEADERSHIP_APAC & ROLE_PERSONA_BASE.'),
+        ('CLS-009', 'REFERENCE', 'BUILDINGS',                   'REGION',                  'INTERNAL',       'OCCUPANCY',       FALSE, FALSE, 'RAP_REGION_ACCESS',                                               'WS2', 'Primary regional entitlement join key.'),
+        ('CLS-010', 'GOVERNANCE','USER_REGION',                 'USER_NAME',               'RESTRICTED_PII', 'IDENTITY',        TRUE,  FALSE, 'SCHEMA_RESTRICTED_TO_WS5_ONLY',                                   'WS5', 'Personas blocked from raw entitlement tables.'),
+        ('CLS-011', 'GOVERNANCE','LEGAL_ASSIGNMENT',            'USER_NAME',               'RESTRICTED_PII', 'IDENTITY',        TRUE,  FALSE, 'SCHEMA_RESTRICTED_TO_WS5_ONLY',                                   'WS5', 'Personas blocked from raw entitlement tables.')
+    AS src (
+        CLASSIFICATION_ID, SCHEMA_NAME, OBJECT_NAME, COLUMN_NAME,
+        SENSITIVITY_LEVEL, DATA_DOMAIN, IS_PII, IS_FINANCIAL,
+        PROTECTION_CONTROL, OWNER_WORKSTREAM, NOTES
+    )
+) AS src
+ON tgt.CLASSIFICATION_ID = src.CLASSIFICATION_ID
+WHEN MATCHED THEN UPDATE SET
+    tgt.SCHEMA_NAME        = src.SCHEMA_NAME,
+    tgt.OBJECT_NAME        = src.OBJECT_NAME,
+    tgt.COLUMN_NAME        = src.COLUMN_NAME,
+    tgt.SENSITIVITY_LEVEL  = src.SENSITIVITY_LEVEL,
+    tgt.DATA_DOMAIN        = src.DATA_DOMAIN,
+    tgt.IS_PII             = src.IS_PII,
+    tgt.IS_FINANCIAL       = src.IS_FINANCIAL,
+    tgt.PROTECTION_CONTROL = src.PROTECTION_CONTROL,
+    tgt.OWNER_WORKSTREAM   = src.OWNER_WORKSTREAM,
+    tgt.NOTES              = src.NOTES,
+    tgt.UPDATED_AT         = CURRENT_TIMESTAMP()
+WHEN NOT MATCHED THEN INSERT (
+    CLASSIFICATION_ID, SCHEMA_NAME, OBJECT_NAME, COLUMN_NAME,
+    SENSITIVITY_LEVEL, DATA_DOMAIN, IS_PII, IS_FINANCIAL,
+    PROTECTION_CONTROL, OWNER_WORKSTREAM, NOTES
+) VALUES (
+    src.CLASSIFICATION_ID, src.SCHEMA_NAME, src.OBJECT_NAME, src.COLUMN_NAME,
+    src.SENSITIVITY_LEVEL, src.DATA_DOMAIN, src.IS_PII, src.IS_FINANCIAL,
+    src.PROTECTION_CONTROL, src.OWNER_WORKSTREAM, src.NOTES
+);
+
+-- Allow WS2/WS3/WS4/Platform Admin to inspect DATA_CLASSIFICATION metadata
+GRANT SELECT ON TABLE WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION TO ROLE ROLE_WS1_PLATFORM_ADMIN;
+GRANT SELECT ON TABLE WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION TO ROLE ROLE_WS2_SEMANTICS;
+GRANT SELECT ON TABLE WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION TO ROLE ROLE_WS3_DATA;
+GRANT SELECT ON TABLE WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION TO ROLE ROLE_WS4_AGENTS;
+
+-- ----------------------------------------------------------------------------
+-- 3. Masking Policies (Exact column-type signatures)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_12_2
+AS (VAL NUMBER(12,2)) RETURNS NUMBER(12,2) ->
+    CASE
+        WHEN CURRENT_ROLE() IN (
+            'ACCOUNTADMIN', 'SYSADMIN',
+            'ROLE_WS1_PLATFORM_ADMIN', 'ROLE_WS2_SEMANTICS', 'ROLE_WS3_DATA',
+            'ROLE_WS4_AGENTS', 'ROLE_WS5_GOVERNANCE',
+            'ROLE_PERSONA_FINANCE', 'ROLE_PERSONA_LEADERSHIP_APAC'
+        ) THEN VAL
+        ELSE NULL
+    END
+COMMENT = 'WS5: Masks MONTHLY_RENT (NUMBER(12,2)) for Legal/Base roles while preserving access for Finance/Leadership/Builders.';
+
+CREATE OR REPLACE MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_14_2
+AS (VAL NUMBER(14,2)) RETURNS NUMBER(14,2) ->
+    CASE
+        WHEN CURRENT_ROLE() IN (
+            'ACCOUNTADMIN', 'SYSADMIN',
+            'ROLE_WS1_PLATFORM_ADMIN', 'ROLE_WS2_SEMANTICS', 'ROLE_WS3_DATA',
+            'ROLE_WS4_AGENTS', 'ROLE_WS5_GOVERNANCE',
+            'ROLE_PERSONA_FINANCE', 'ROLE_PERSONA_LEADERSHIP_APAC'
+        ) THEN VAL
+        ELSE NULL
+    END
+COMMENT = 'WS5: Masks ANNUAL_RENT (NUMBER(14,2)) for Legal/Base roles while preserving access for Finance/Leadership/Builders.';
+
+CREATE OR REPLACE MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_LANDLORD_NAME
+AS (VAL STRING) RETURNS STRING ->
+    CASE
+        WHEN CURRENT_ROLE() IN (
+            'ACCOUNTADMIN', 'SYSADMIN',
+            'ROLE_WS1_PLATFORM_ADMIN', 'ROLE_WS2_SEMANTICS', 'ROLE_WS3_DATA',
+            'ROLE_WS4_AGENTS', 'ROLE_WS5_GOVERNANCE',
+            'ROLE_PERSONA_FINANCE', 'ROLE_PERSONA_LEGAL'
+        ) THEN VAL
+        ELSE '*** MASKED LANDLORD ***'
+    END
+COMMENT = 'WS5: Masks LANDLORD counterparty name for Leadership/Base roles; unmasked for Legal/Finance/Builders.';
+
+CREATE OR REPLACE MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_PERSON_REF
+AS (VAL STRING) RETURNS STRING ->
+    CASE
+        WHEN CURRENT_ROLE() IN (
+            'ACCOUNTADMIN', 'SYSADMIN',
+            'ROLE_WS3_DATA', 'ROLE_WS5_GOVERNANCE'
+        ) THEN VAL
+        ELSE '*** REDACTED_PII ***'
+    END
+COMMENT = 'WS5: Defense-in-depth masking for RAW.DESK_LOGON.PERSON_REF synthetic personal identifier.';
+
+-- ----------------------------------------------------------------------------
+-- 4. Apply Classification Tags & Masking Policies
+-- ----------------------------------------------------------------------------
+-- [A] RAW.DESK_LOGON.PERSON_REF
+ALTER TABLE WORKPLACE_DEV.RAW.DESK_LOGON
+    MODIFY COLUMN PERSON_REF
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_PERSON_REF;
+
+ALTER TABLE WORKPLACE_DEV.RAW.DESK_LOGON
+    MODIFY COLUMN PERSON_REF
+    SET TAG WORKPLACE_DEV.GOVERNANCE.TAG_SENSITIVITY_LEVEL = 'RESTRICTED_PII',
+            WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN       = 'IDENTITY';
+
+-- [B] CURATED.DT_LEASES_CURRENT (Dynamic Table)
+ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASES_CURRENT
+    MODIFY COLUMN MONTHLY_RENT
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_12_2;
+
+ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASES_CURRENT
+    MODIFY COLUMN ANNUAL_RENT
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_14_2;
+
+ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASES_CURRENT
+    MODIFY COLUMN MONTHLY_RENT
+    SET TAG WORKPLACE_DEV.GOVERNANCE.TAG_SENSITIVITY_LEVEL = 'CONFIDENTIAL',
+            WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN       = 'FINANCIAL';
+
+-- [C] CURATED.LEASE_RENT_HISTORY (SCD2 Table)
+ALTER TABLE WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY
+    MODIFY COLUMN MONTHLY_RENT
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_12_2;
+
+ALTER TABLE WORKPLACE_DEV.CURATED.LEASE_RENT_HISTORY
+    MODIFY COLUMN ANNUAL_RENT
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_RENT_14_2;
+
+-- [D] REFERENCE.LEASE_METADATA.LANDLORD
+ALTER TABLE WORKPLACE_DEV.REFERENCE.LEASE_METADATA
+    MODIFY COLUMN LANDLORD
+    SET MASKING POLICY WORKPLACE_DEV.GOVERNANCE.MP_MASK_LANDLORD_NAME;
+
+ALTER TABLE WORKPLACE_DEV.REFERENCE.LEASE_METADATA
+    MODIFY COLUMN LANDLORD
+    SET TAG WORKPLACE_DEV.GOVERNANCE.TAG_SENSITIVITY_LEVEL = 'CONFIDENTIAL',
+            WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN       = 'LEASING';
+
+-- [E] CURATED.DT_LEASE_CHUNKS.CHUNK_TEXT
+ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS
+    MODIFY COLUMN CHUNK_TEXT
+    SET TAG WORKPLACE_DEV.GOVERNANCE.TAG_SENSITIVITY_LEVEL = 'CONFIDENTIAL',
+            WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN       = 'DOCUMENT_CLAUSE';

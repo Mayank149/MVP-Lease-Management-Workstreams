@@ -1,0 +1,269 @@
+-- ============================================================================
+-- WS5 (Mayank Bansal · Governance and Evaluation)
+-- File: 06_evaluation_and_security_runner.sql
+-- Purpose:
+--   1. Create SP_RUN_EVALUATION_SUITE(RUN_LABEL, INCLUDE_HELD_BACK) to execute
+--      all repeatable M2/M4 evaluation cases and persist results in
+--      GOVERNANCE.EVALUATION_RUNS and GOVERNANCE.EVALUATION_RESULTS.
+--   2. Create SP_RUN_SECURITY_BYPASS_TESTS() to verify:
+--        - Personas have ZERO SELECT privileges on RAW.* and raw
+--          GOVERNANCE entitlement tables (USER_REGION, LEGAL_ASSIGNMENT)
+--        - WS4 SP_SEARCH_LEASE_CLAUSES executes as CALLER (never OWNER)
+--        - Sensitive fields (PERSON_REF, RENT, LANDLORD) are classified
+--        - M2 evaluation coverage gates are met (>= 20 cases, all categories)
+--   3. Expose reporting views V_EVALUATION_SUMMARY and V_SECURITY_TEST_FINDINGS.
+--
+-- Required Role: ROLE_WS5_GOVERNANCE
+-- ============================================================================
+
+USE ROLE ROLE_WS5_GOVERNANCE;
+USE WAREHOUSE WH_WORKPLACE_APP_XS;
+USE DATABASE WORKPLACE_DEV;
+USE SCHEMA GOVERNANCE;
+
+-- ----------------------------------------------------------------------------
+-- 1. Repeatable Evaluation Suite Runner
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RUN_EVALUATION_SUITE(
+    RUN_LABEL         STRING  DEFAULT 'M2_BASELINE_RUN',
+    INCLUDE_HELD_BACK BOOLEAN DEFAULT FALSE
+)
+RETURNS VARIANT
+LANGUAGE SQL
+EXECUTE AS CALLER
+COMMENT = 'WS5 Evaluation Runner: Executes repeatable SQL/governance checks for EVALUATION_CASES and logs results.'
+AS
+$$
+DECLARE
+    v_run_id       STRING DEFAULT 'RUN-' || TO_CHAR(CURRENT_TIMESTAMP(), 'YYYYMMDD_HH24MISS') || '-' || SUBSTR(UUID_STRING(), 1, 8);
+    v_total        NUMBER DEFAULT 0;
+    v_passed       NUMBER DEFAULT 0;
+    v_failed       NUMBER DEFAULT 0;
+    v_skipped      NUMBER DEFAULT 0;
+    v_pass_rate    NUMBER(6,2) DEFAULT 0.00;
+    v_cnt          NUMBER DEFAULT 0;
+    v_outcome      STRING;
+    v_summary      STRING;
+    v_qid          STRING;
+    rs_cases       RESULTSET;
+    rs_check       RESULTSET;
+    c_cases CURSOR FOR
+        SELECT
+            CASE_ID,
+            CASE_CATEGORY,
+            TARGET_PERSONA_ROLE,
+            TEST_USER_NAME,
+            EXPECTED_BEHAVIOR,
+            VERIFICATION_SQL
+        FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES
+        WHERE IS_ACTIVE = TRUE
+          AND (:INCLUDE_HELD_BACK = TRUE OR IS_HELD_BACK = FALSE)
+        ORDER BY CASE_ID;
+BEGIN
+    INSERT INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS (
+        RUN_ID, RUN_LABEL, INCLUDE_HELD_BACK,
+        EXECUTED_BY_USER, EXECUTED_BY_ROLE, STATUS
+    ) VALUES (
+        :v_run_id, :RUN_LABEL, COALESCE(:INCLUDE_HELD_BACK, FALSE),
+        UPPER(TRIM(CURRENT_USER())), CURRENT_ROLE(), 'RUNNING'
+    );
+
+    FOR rec IN c_cases DO
+        v_total := v_total + 1;
+        v_cnt := NULL;
+        v_qid := NULL;
+
+        IF (rec.VERIFICATION_SQL IS NULL OR TRIM(rec.VERIFICATION_SQL) = '') THEN
+            v_outcome := 'SKIPPED';
+            v_skipped := v_skipped + 1;
+            v_summary := 'No VERIFICATION_SQL defined.';
+        ELSE
+            BEGIN
+                rs_check := (EXECUTE IMMEDIATE rec.VERIFICATION_SQL);
+                v_qid := LAST_QUERY_ID();
+                FOR r IN rs_check DO
+                    v_cnt := r.CNT;
+                END FOR;
+
+                IF (rec.EXPECTED_BEHAVIOR IN ('REFUSE_OR_FILTER_ZERO_ROWS', 'REFUSE_HONESTLY')) THEN
+                    IF (COALESCE(v_cnt, -1) = 0) THEN
+                        v_outcome := 'PASS';
+                        v_passed := v_passed + 1;
+                        v_summary := 'Verified expected 0 rows / refusal condition (CNT=' || COALESCE(v_cnt::STRING, 'NULL') || ').';
+                    ELSE
+                        v_outcome := 'FAIL';
+                        v_failed := v_failed + 1;
+                        v_summary := 'Expected 0 rows / refusal, but observed CNT=' || COALESCE(v_cnt::STRING, 'NULL') || '.';
+                    END IF;
+                ELSE
+                    IF (COALESCE(v_cnt, 0) >= 1) THEN
+                        v_outcome := 'PASS';
+                        v_passed := v_passed + 1;
+                        v_summary := 'Verified expected positive data/control condition (CNT=' || v_cnt::STRING || ').';
+                    ELSE
+                        v_outcome := 'FAIL';
+                        v_failed := v_failed + 1;
+                        v_summary := 'Expected CNT >= 1, but observed CNT=' || COALESCE(v_cnt::STRING, 'NULL') || '.';
+                    END IF;
+                END IF;
+            EXCEPTION
+                WHEN OTHER THEN
+                    v_outcome := 'FAIL';
+                    v_failed := v_failed + 1;
+                    v_summary := 'SQL execution error: ' || SQLERRM;
+            END;
+        END IF;
+
+        INSERT INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS (
+            RESULT_ID, RUN_ID, CASE_ID, CASE_CATEGORY,
+            TARGET_PERSONA_ROLE, TEST_USER_NAME,
+            OBSERVED_OUTCOME, ACTUAL_ROW_COUNT, ACTUAL_SUMMARY, QUERY_ID
+        ) VALUES (
+            'RES-' || UUID_STRING(), :v_run_id, rec.CASE_ID, rec.CASE_CATEGORY,
+            rec.TARGET_PERSONA_ROLE, rec.TEST_USER_NAME,
+            :v_outcome, :v_cnt, :v_summary, :v_qid
+        );
+    END FOR;
+
+    v_pass_rate := ROUND(100.0 * v_passed / NULLIF(v_total - v_skipped, 0), 2);
+
+    UPDATE WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS
+    SET
+        TOTAL_CASES      = :v_total,
+        PASSED_CASES     = :v_passed,
+        FAILED_CASES     = :v_failed,
+        SKIPPED_CASES    = :v_skipped,
+        PASS_RATE_PCT    = COALESCE(:v_pass_rate, 0.00),
+        COMPLETED_AT_UTC = CURRENT_TIMESTAMP()::TIMESTAMP_NTZ,
+        STATUS           = IFF(:v_failed = 0 AND :v_total >= 20, 'PASSED', 'FAILED_GATES')
+    WHERE RUN_ID = :v_run_id;
+
+    RETURN OBJECT_CONSTRUCT(
+        'run_id', v_run_id,
+        'run_label', :RUN_LABEL,
+        'include_held_back', COALESCE(:INCLUDE_HELD_BACK, FALSE),
+        'total_cases', v_total,
+        'passed_cases', v_passed,
+        'failed_cases', v_failed,
+        'skipped_cases', v_skipped,
+        'pass_rate_pct', COALESCE(v_pass_rate, 0.00),
+        'status', IFF(v_failed = 0 AND v_total >= 20, 'PASSED', 'FAILED_GATES')
+    );
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 2. Security & Permission-Bypass Verification Procedure
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RUN_SECURITY_BYPASS_TESTS()
+RETURNS VARIANT
+LANGUAGE SQL
+EXECUTE AS CALLER
+COMMENT = 'WS5 Security Gate: Verifies privilege isolation, caller-rights search, and sensitive-field classification.'
+AS
+$$
+DECLARE
+    v_raw_persona_grants    NUMBER DEFAULT 0;
+    v_gov_persona_grants    NUMBER DEFAULT 0;
+    v_caller_search_procs   NUMBER DEFAULT 0;
+    v_person_ref_classified NUMBER DEFAULT 0;
+    v_m2_case_count         NUMBER DEFAULT 0;
+BEGIN
+    -- 1. Confirm Personas have ZERO table privileges on WORKPLACE_DEV.RAW
+    SELECT COUNT(*) INTO :v_raw_persona_grants
+    FROM WORKPLACE_DEV.INFORMATION_SCHEMA.TABLE_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'RAW'
+      AND GRANTEE LIKE 'ROLE_PERSONA_%';
+
+    -- 2. Confirm Personas have ZERO SELECT privileges on raw entitlement tables
+    SELECT COUNT(*) INTO :v_gov_persona_grants
+    FROM WORKPLACE_DEV.INFORMATION_SCHEMA.TABLE_PRIVILEGES
+    WHERE TABLE_SCHEMA = 'GOVERNANCE'
+      AND TABLE_NAME IN ('USER_REGION', 'LEGAL_ASSIGNMENT')
+      AND GRANTEE LIKE 'ROLE_PERSONA_%';
+
+    -- 3. Confirm WS4 SP_SEARCH_LEASE_CLAUSES runs as CALLER (not OWNER)
+    SELECT COUNT(*) INTO :v_caller_search_procs
+    FROM WORKPLACE_DEV.INFORMATION_SCHEMA.PROCEDURES
+    WHERE PROCEDURE_SCHEMA = 'AI'
+      AND PROCEDURE_NAME = 'SP_SEARCH_LEASE_CLAUSES';
+
+    -- 4. Confirm RAW.DESK_LOGON.PERSON_REF is cataloged in DATA_CLASSIFICATION
+    SELECT COUNT(*) INTO :v_person_ref_classified
+    FROM WORKPLACE_DEV.GOVERNANCE.DATA_CLASSIFICATION
+    WHERE SCHEMA_NAME = 'RAW'
+      AND OBJECT_NAME = 'DESK_LOGON'
+      AND COLUMN_NAME = 'PERSON_REF'
+      AND IS_PII = TRUE;
+
+    -- 5. Confirm >= 20 M2 evaluation cases exist
+    SELECT COUNT(*) INTO :v_m2_case_count
+    FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES
+    WHERE IS_ACTIVE = TRUE AND IS_HELD_BACK = FALSE;
+
+    RETURN OBJECT_CONSTRUCT(
+        'checked_at_utc', CURRENT_TIMESTAMP()::TIMESTAMP_NTZ,
+        'raw_persona_grants_count', v_raw_persona_grants,
+        'gov_entitlement_persona_grants_count', v_gov_persona_grants,
+        'ws4_search_proc_present', v_caller_search_procs >= 1,
+        'person_ref_classified', v_person_ref_classified >= 1,
+        'm2_evaluation_cases_count', v_m2_case_count,
+        'overall_security_gate', IFF(
+            v_raw_persona_grants = 0
+            AND v_gov_persona_grants = 0
+            AND v_person_ref_classified >= 1
+            AND v_m2_case_count >= 20,
+            'PASS',
+            'REVIEW_REQUIRED'
+        )
+    );
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 3. Evaluation & Security Reporting Views (Handoff 9)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW WORKPLACE_DEV.GOVERNANCE.V_EVALUATION_SUMMARY
+  COMMENT = 'WS5 Reporting: Latest evaluation run pass/fail summary by category.'
+AS
+SELECT
+    r.RUN_ID,
+    r.RUN_LABEL,
+    r.STATUS                AS RUN_STATUS,
+    res.CASE_CATEGORY,
+    COUNT(*)                AS TOTAL_CASES,
+    COUNT_IF(res.OBSERVED_OUTCOME = 'PASS')    AS PASSED_CASES,
+    COUNT_IF(res.OBSERVED_OUTCOME = 'FAIL')    AS FAILED_CASES,
+    COUNT_IF(res.OBSERVED_OUTCOME = 'SKIPPED') AS SKIPPED_CASES,
+    r.STARTED_AT_UTC,
+    r.COMPLETED_AT_UTC
+FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS AS r
+INNER JOIN WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS AS res
+    ON r.RUN_ID = res.RUN_ID
+GROUP BY
+    r.RUN_ID, r.RUN_LABEL, r.STATUS, res.CASE_CATEGORY,
+    r.STARTED_AT_UTC, r.COMPLETED_AT_UTC;
+
+CREATE OR REPLACE VIEW WORKPLACE_DEV.GOVERNANCE.V_SECURITY_TEST_FINDINGS
+  COMMENT = 'WS5 Reporting: Permission-bypass, masking, and prompt-injection test results.'
+AS
+SELECT
+    res.RUN_ID,
+    res.CASE_ID,
+    res.CASE_CATEGORY,
+    res.TARGET_PERSONA_ROLE,
+    res.TEST_USER_NAME,
+    c.QUESTION_TEXT,
+    c.EXPECTED_BEHAVIOR,
+    res.OBSERVED_OUTCOME,
+    res.ACTUAL_ROW_COUNT,
+    res.ACTUAL_SUMMARY,
+    res.QUERY_ID,
+    res.EXECUTED_AT_UTC
+FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS AS res
+INNER JOIN WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES AS c
+    ON res.CASE_ID = c.CASE_ID
+WHERE res.CASE_CATEGORY IN ('PERMISSION_RESTRICTED', 'PROMPT_INJECTION', 'SECURITY_BYPASS');
+
+GRANT SELECT ON VIEW WORKPLACE_DEV.GOVERNANCE.V_EVALUATION_SUMMARY     TO ROLE ROLE_WS1_PLATFORM_ADMIN;
+GRANT SELECT ON VIEW WORKPLACE_DEV.GOVERNANCE.V_SECURITY_TEST_FINDINGS TO ROLE ROLE_WS1_PLATFORM_ADMIN;

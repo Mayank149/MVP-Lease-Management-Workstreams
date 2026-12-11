@@ -1,0 +1,36 @@
+# WS5 Governance & Evaluation Contract
+
+## 1. Cross-Workstream Integration Interfaces
+
+| Interface | Upstream / Downstream | Object / Contract | Notes |
+| :--- | :--- | :--- | :--- |
+| **WS1 -> WS5** | Platform & Access | `WORKPLACE_DEV.GOVERNANCE` owned by `ROLE_WS5_GOVERNANCE`; `APPLY ROW ACCESS POLICY / MASKING POLICY / TAG ON ACCOUNT`; `ROLE_PERSONA_*` hierarchy | WS5 never recreates `WORKPLACE_DEV`, schemas, warehouses, or roles. |
+| **WS2 -> WS5** | Semantics & Reference | `REFERENCE.BUILDINGS(REGION)`, `REFERENCE.FLOOR_CROSSWALK`, `REFERENCE.LEASE_METADATA(LEASE_NUMBER, LANDLORD)`, `REFERENCE.METRIC_DEFINITIONS`, `REFERENCE.VERIFIED_TEST_QUESTIONS` | Policies on `REFERENCE` and `CURATED` propagate automatically through `SEMANTIC.V_*` and `SEMANTIC.SV_*`. |
+| **WS3 -> WS5** | Data & Freshness | `RAW.DESK_LOGON(PERSON_REF)`, `CURATED.DT_OCCUPANCY_*`, `CURATED.DT_LEASES_CURRENT`, `CURATED.LEASE_*_HISTORY`, `CURATED.DT_LEASE_CHUNKS`, `CURATED.V_DATA_FRESHNESS_SUMMARY` | `PERSON_REF` is masked in `RAW` and omitted from `CURATED`; `DT_LEASE_CHUNKS` is RAP-protected on `LEASE_NUMBER`. |
+| **WS4 -> WS5** | Agents & Search | `AI.V_WS5_EVALUATION_EVIDENCE`, `AI.SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`), `GOVERNANCE.SP_RECORD_ANSWER_LOG(...)` | WS5 syncs traces/feedback into `ANSWER_LOG` & `FEEDBACK_LOG`; WS4 can also push directly via `SP_RECORD_ANSWER_LOG`. |
+
+---
+
+## 2. Role-Permission Matrix Summary
+
+| Role | `RAW.*` | Occupancy Scope | Lease / Rent Scope | Lease Chunks (Search) | Rent Masking | Landlord Masking |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `ROLE_PERSONA_LEADERSHIP_APAC` | Blocked | `USER_REGION` | `USER_REGION` | `USER_REGION` | Unmasked | Masked |
+| `ROLE_PERSONA_LEGAL` | Blocked | `USER_REGION` | `LEGAL_ASSIGNMENT` | `LEGAL_ASSIGNMENT` | **Masked (`NULL`)** | Unmasked |
+| `ROLE_PERSONA_FINANCE` | Blocked | `USER_REGION` | `USER_REGION` | Blocked | Unmasked | Unmasked |
+| `ROLE_PERSONA_BASE` | Blocked | Denied (`0 rows`) | Denied (`0 rows`) | Denied (`0 rows`) | Masked | Masked |
+| `ROLE_WS1..ROLE_WS5` | WS3 Full / WS5 Audit | Full | Full | Full | Unmasked | Unmasked |
+
+---
+
+## 3. Pending Deployment Dependencies (Not Yet Connected to Snowflake)
+
+Because Snowflake is not yet connected from this workspace, the following steps are pending live execution:
+1. Run WS1 (`sql/00`–`07`), WS3 (`00`–`08`), WS2 (`00`–`07`), and WS4 (`00`–`07`) in order before running WS5 `02_classification_tags_and_masking.sql` and `03_row_access_policies.sql` (since `ALTER TABLE` attaches policies to WS2/WS3 objects).
+2. Confirm Snowflake account is **Enterprise Edition** (required for Row Access Policies, Masking Policies, and Object Tags).
+3. Bind actual Snowflake `CURRENT_USER()` logins via:
+   ```sql
+   CALL WORKPLACE_DEV.GOVERNANCE.SP_REGISTER_DEMO_USER_ENTITLEMENT('<ACTUAL_CURRENT_USER>', 'LEADERSHIP_APAC', 'APAC', NULL);
+   CALL WORKPLACE_DEV.GOVERNANCE.SP_REGISTER_DEMO_USER_ENTITLEMENT('<ACTUAL_LEGAL_USER>', 'LEGAL_ASSIGNED', 'APAC', 'LEASE-5001');
+   ```
+4. Execute `ws5_governance_evaluation/sql/90_test_and_verify_ws5.sql` and inspect `V_EVALUATION_SUMMARY` and `V_SECURITY_TEST_FINDINGS`.

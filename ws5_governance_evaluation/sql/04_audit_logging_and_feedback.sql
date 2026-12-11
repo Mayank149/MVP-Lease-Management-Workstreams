@@ -1,0 +1,370 @@
+-- ============================================================================
+-- WS5 (Mayank Bansal · Governance and Evaluation)
+-- File: 04_audit_logging_and_feedback.sql
+-- Purpose:
+--   1. Create GOVERNANCE.ANSWER_LOG (user, role, question, answer, query_id,
+--      semantic_version, freshness timestamps, tools invoked, trace/thread IDs).
+--   2. Create GOVERNANCE.FEEDBACK_LOG (linked to TRACE_ID + review workflow).
+--   3. Create GOVERNANCE.RETENTION_POLICY_CONFIG + SP_PURGE_EXPIRED_AUDIT_LOGS.
+--   4. Provide both WS4 integration patterns:
+--        - Option A: SP_SYNC_ANSWER_AND_FEEDBACK_FROM_WS4() reading
+--                    WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE
+--        - Option B: SP_RECORD_ANSWER_LOG(...) callable by WS4
+--
+-- Required Role: ROLE_WS5_GOVERNANCE
+-- ============================================================================
+
+USE ROLE ROLE_WS5_GOVERNANCE;
+USE WAREHOUSE WH_WORKPLACE_APP_XS;
+USE DATABASE WORKPLACE_DEV;
+USE SCHEMA GOVERNANCE;
+
+-- ----------------------------------------------------------------------------
+-- 1. Answer Audit Log (PDF Section 7.1 + WS4 V_WS5_EVALUATION_EVIDENCE)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG (
+    ANSWER_LOG_ID              STRING        NOT NULL,
+    TRACE_ID                   STRING,
+    THREAD_ID                  STRING,
+    REQUEST_ID                 STRING,
+    USER_NAME                  STRING        NOT NULL,
+    USER_ROLE                  STRING        NOT NULL,
+    AGENT_NAME                 STRING        NOT NULL DEFAULT 'WORKPLACE_CONTEXT_AGENT',
+    QUESTION_TEXT              STRING        NOT NULL,
+    ANSWER_TEXT                STRING,
+    ANSWER_STATUS              STRING        NOT NULL, -- ANSWERED | REFUSED_PERMISSION | REFUSED_OUT_OF_SCOPE | REFUSED_INJECTION | ERROR
+    TOOLS_INVOKED              VARIANT,
+    SQL_QUERY_IDS              VARIANT,
+    PRIMARY_QUERY_ID           STRING,
+    SEMANTIC_VIEWS_USED        VARIANT,
+    SEMANTIC_VERSION           STRING,
+    FRESHNESS_STATUS           STRING,
+    LATEST_OCCUPANCY_EVENT_UTC TIMESTAMP_NTZ,
+    LATEST_LEASE_UPDATE_UTC    TIMESTAMP_NTZ,
+    LATEST_DOCUMENT_PARSED_UTC TIMESTAMP_NTZ,
+    LATENCY_MS                 NUMBER(12,2),
+    ANSWERED_AT_UTC            TIMESTAMP_NTZ NOT NULL,
+    LOGGED_AT_UTC              TIMESTAMP_NTZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    CONTAINS_SENSITIVE_FLAG    BOOLEAN       NOT NULL DEFAULT FALSE,
+    RETENTION_EXPIRES_AT_UTC   TIMESTAMP_NTZ,
+    CONSTRAINT PK_ANSWER_LOG PRIMARY KEY (ANSWER_LOG_ID)
+)
+COMMENT = 'WS5 Audit Log: Captures user, role, question, answer, query IDs, semantic version, freshness, and retention metadata.';
+
+-- Tag ANSWER_LOG with audit & retention metadata
+ALTER TABLE WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG
+    SET TAG WORKPLACE_DEV.GOVERNANCE.TAG_DATA_DOMAIN     = 'AUDIT',
+            WORKPLACE_DEV.GOVERNANCE.TAG_RETENTION_CLASS = 'AUDIT_90D';
+
+-- ----------------------------------------------------------------------------
+-- 2. Feedback Review Log (PDF Section 7.1 & Section 2)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG (
+    FEEDBACK_LOG_ID   STRING        NOT NULL,
+    SOURCE_FEEDBACK_ID STRING,
+    TRACE_ID          STRING,
+    USER_NAME         STRING        NOT NULL,
+    USER_ROLE         STRING,
+    IS_POSITIVE       BOOLEAN,
+    FEEDBACK_CATEGORY STRING,
+    FEEDBACK_COMMENT  STRING,
+    REVIEW_STATUS     STRING        NOT NULL DEFAULT 'PENDING_REVIEW', -- PENDING_REVIEW | REVIEWED | ACTIONED | DISMISSED
+    REVIEWED_BY       STRING,
+    REVIEWER_NOTES    STRING,
+    REVIEWED_AT_UTC   TIMESTAMP_NTZ,
+    CREATED_AT_UTC    TIMESTAMP_NTZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+    RETENTION_EXPIRES_AT_UTC TIMESTAMP_NTZ,
+    CONSTRAINT PK_FEEDBACK_LOG PRIMARY KEY (FEEDBACK_LOG_ID)
+)
+COMMENT = 'WS5 Feedback Log: Stores user feedback linked to WS4 traces with governance review status.';
+
+-- ----------------------------------------------------------------------------
+-- 3. Retention Policy Configuration & Purge Procedure (PDF Section 7.3)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG (
+    TARGET_TABLE      STRING        NOT NULL,
+    RETENTION_DAYS    NUMBER(10,0)  NOT NULL,
+    PURGE_DATE_COLUMN STRING        NOT NULL,
+    IS_ENABLED        BOOLEAN       NOT NULL DEFAULT TRUE,
+    POLICY_NOTES      STRING,
+    UPDATED_AT_UTC    TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    CONSTRAINT PK_RETENTION_POLICY_CONFIG PRIMARY KEY (TARGET_TABLE)
+)
+COMMENT = 'WS5: Configurable audit and evaluation retention periods (default 90d audit logs, 365d evaluation evidence).';
+
+MERGE INTO WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG AS tgt
+USING (
+    SELECT * FROM VALUES
+        ('WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG',         90,  'ANSWERED_AT_UTC', TRUE, 'MVP audit log retention: 90 days; avoids unnecessary PII storage.'),
+        ('WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG',       90,  'CREATED_AT_UTC',  TRUE, 'MVP feedback retention: 90 days.'),
+        ('WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS', 365, 'EXECUTED_AT_UTC', TRUE, 'Evaluation benchmark history retained 365 days for repeatability.')
+    AS src (TARGET_TABLE, RETENTION_DAYS, PURGE_DATE_COLUMN, IS_ENABLED, POLICY_NOTES)
+) AS src
+ON tgt.TARGET_TABLE = src.TARGET_TABLE
+WHEN MATCHED THEN UPDATE SET
+    tgt.RETENTION_DAYS    = src.RETENTION_DAYS,
+    tgt.PURGE_DATE_COLUMN = src.PURGE_DATE_COLUMN,
+    tgt.IS_ENABLED        = src.IS_ENABLED,
+    tgt.POLICY_NOTES      = src.POLICY_NOTES,
+    tgt.UPDATED_AT_UTC    = CURRENT_TIMESTAMP()
+WHEN NOT MATCHED THEN INSERT (TARGET_TABLE, RETENTION_DAYS, PURGE_DATE_COLUMN, IS_ENABLED, POLICY_NOTES)
+VALUES (src.TARGET_TABLE, src.RETENTION_DAYS, src.PURGE_DATE_COLUMN, src.IS_ENABLED, src.POLICY_NOTES);
+
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_PURGE_EXPIRED_AUDIT_LOGS()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS OWNER
+COMMENT = 'WS5 Retention Enforcer: Purges expired ANSWER_LOG and FEEDBACK_LOG rows based on RETENTION_POLICY_CONFIG.'
+AS
+$$
+DECLARE
+    ans_days  NUMBER DEFAULT 90;
+    fb_days   NUMBER DEFAULT 90;
+    ans_del   NUMBER DEFAULT 0;
+    fb_del    NUMBER DEFAULT 0;
+BEGIN
+    SELECT COALESCE(MAX(RETENTION_DAYS), 90) INTO :ans_days
+    FROM WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG
+    WHERE TARGET_TABLE = 'WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG' AND IS_ENABLED = TRUE;
+
+    SELECT COALESCE(MAX(RETENTION_DAYS), 90) INTO :fb_days
+    FROM WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG
+    WHERE TARGET_TABLE = 'WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG' AND IS_ENABLED = TRUE;
+
+    DELETE FROM WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG
+    WHERE ANSWERED_AT_UTC < DATEADD('DAY', -:ans_days, CURRENT_TIMESTAMP());
+    ans_del := SQLROWCOUNT;
+
+    DELETE FROM WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG
+    WHERE CREATED_AT_UTC < DATEADD('DAY', -:fb_days, CURRENT_TIMESTAMP());
+    fb_del := SQLROWCOUNT;
+
+    RETURN 'Retention purge complete. ANSWER_LOG deleted=' || ans_del || ', FEEDBACK_LOG deleted=' || fb_del;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 4. Option B: Direct Logging Procedure Callable by WS4 (SP_RECORD_ANSWER_LOG)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_ANSWER_LOG(
+    P_TRACE_ID                   STRING,
+    P_THREAD_ID                  STRING,
+    P_REQUEST_ID                 STRING,
+    P_USER_NAME                  STRING,
+    P_USER_ROLE                  STRING,
+    P_AGENT_NAME                 STRING,
+    P_QUESTION_TEXT              STRING,
+    P_ANSWER_TEXT                STRING,
+    P_ANSWER_STATUS              STRING,
+    P_TOOLS_INVOKED              VARIANT DEFAULT NULL,
+    P_SQL_QUERY_IDS              VARIANT DEFAULT NULL,
+    P_SEMANTIC_VIEWS_USED        VARIANT DEFAULT NULL,
+    P_SEMANTIC_VERSION           STRING  DEFAULT 'v1.0.0',
+    P_FRESHNESS_STATUS           STRING  DEFAULT NULL,
+    P_LATEST_OCCUPANCY_EVENT_UTC TIMESTAMP_NTZ DEFAULT NULL,
+    P_LATEST_LEASE_UPDATE_UTC    TIMESTAMP_NTZ DEFAULT NULL,
+    P_LATEST_DOCUMENT_PARSED_UTC TIMESTAMP_NTZ DEFAULT NULL,
+    P_LATENCY_MS                 NUMBER(12,2)  DEFAULT NULL
+)
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS OWNER
+COMMENT = 'WS4 -> WS5 Contract (Option B): Records a single agent interaction into GOVERNANCE.ANSWER_LOG.'
+AS
+$$
+DECLARE
+    v_log_id   STRING DEFAULT 'ANS-' || UUID_STRING();
+    v_ret_days NUMBER DEFAULT 90;
+    v_primary_qid STRING;
+BEGIN
+    SELECT COALESCE(MAX(RETENTION_DAYS), 90) INTO :v_ret_days
+    FROM WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG
+    WHERE TARGET_TABLE = 'WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG';
+
+    v_primary_qid := IFF(
+        IS_ARRAY(:P_SQL_QUERY_IDS) AND ARRAY_SIZE(:P_SQL_QUERY_IDS) > 0,
+        :P_SQL_QUERY_IDS[0]::STRING,
+        NULL
+    );
+
+    INSERT INTO WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG (
+        ANSWER_LOG_ID, TRACE_ID, THREAD_ID, REQUEST_ID,
+        USER_NAME, USER_ROLE, AGENT_NAME,
+        QUESTION_TEXT, ANSWER_TEXT, ANSWER_STATUS,
+        TOOLS_INVOKED, SQL_QUERY_IDS, PRIMARY_QUERY_ID,
+        SEMANTIC_VIEWS_USED, SEMANTIC_VERSION, FRESHNESS_STATUS,
+        LATEST_OCCUPANCY_EVENT_UTC, LATEST_LEASE_UPDATE_UTC, LATEST_DOCUMENT_PARSED_UTC,
+        LATENCY_MS, ANSWERED_AT_UTC, RETENTION_EXPIRES_AT_UTC
+    )
+    SELECT
+        :v_log_id,
+        :P_TRACE_ID,
+        :P_THREAD_ID,
+        :P_REQUEST_ID,
+        UPPER(TRIM(COALESCE(:P_USER_NAME, CURRENT_USER()))),
+        UPPER(TRIM(COALESCE(:P_USER_ROLE, CURRENT_ROLE()))),
+        COALESCE(:P_AGENT_NAME, 'WORKPLACE_CONTEXT_AGENT'),
+        COALESCE(:P_QUESTION_TEXT, ''),
+        :P_ANSWER_TEXT,
+        COALESCE(:P_ANSWER_STATUS, 'ANSWERED'),
+        :P_TOOLS_INVOKED,
+        :P_SQL_QUERY_IDS,
+        :v_primary_qid,
+        :P_SEMANTIC_VIEWS_USED,
+        :P_SEMANTIC_VERSION,
+        :P_FRESHNESS_STATUS,
+        :P_LATEST_OCCUPANCY_EVENT_UTC,
+        :P_LATEST_LEASE_UPDATE_UTC,
+        :P_LATEST_DOCUMENT_PARSED_UTC,
+        :P_LATENCY_MS,
+        CURRENT_TIMESTAMP()::TIMESTAMP_NTZ,
+        DATEADD('DAY', :v_ret_days, CURRENT_TIMESTAMP())::TIMESTAMP_NTZ;
+
+    RETURN v_log_id;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 5. Option A: Idempotent Batch Sync from WS4 AI.V_WS5_EVALUATION_EVIDENCE
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_SYNC_ANSWER_AND_FEEDBACK_FROM_WS4()
+RETURNS STRING
+LANGUAGE SQL
+EXECUTE AS OWNER
+COMMENT = 'WS4 -> WS5 Contract (Option A): Idempotently syncs traces and feedback from AI.V_WS5_EVALUATION_EVIDENCE into GOVERNANCE.ANSWER_LOG and FEEDBACK_LOG.'
+AS
+$$
+DECLARE
+    v_ans_merged NUMBER DEFAULT 0;
+    v_fb_merged  NUMBER DEFAULT 0;
+    v_ret_days   NUMBER DEFAULT 90;
+BEGIN
+    SELECT COALESCE(MAX(RETENTION_DAYS), 90) INTO :v_ret_days
+    FROM WORKPLACE_DEV.GOVERNANCE.RETENTION_POLICY_CONFIG
+    WHERE TARGET_TABLE = 'WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG';
+
+    MERGE INTO WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG AS tgt
+    USING (
+        SELECT
+            'ANS-' || TRACE_ID                                    AS ANSWER_LOG_ID,
+            TRACE_ID,
+            THREAD_ID,
+            REQUEST_ID,
+            UPPER(TRIM(USER_NAME))                                AS USER_NAME,
+            UPPER(TRIM(USER_ROLE))                                AS USER_ROLE,
+            AGENT_NAME,
+            QUESTION_TEXT,
+            ANSWER_TEXT,
+            ANSWER_STATUS,
+            TOOLS_INVOKED,
+            SQL_QUERY_IDS,
+            IFF(IS_ARRAY(SQL_QUERY_IDS) AND ARRAY_SIZE(SQL_QUERY_IDS) > 0, SQL_QUERY_IDS[0]::STRING, NULL) AS PRIMARY_QUERY_ID,
+            SEMANTIC_VIEWS_USED,
+            SEMANTIC_VERSION,
+            FRESHNESS_STATUS,
+            LATEST_OCCUPANCY_EVENT_UTC,
+            LATEST_LEASE_UPDATE_UTC,
+            LATEST_DOCUMENT_PARSED_UTC,
+            LATENCY_MS,
+            CREATED_AT_UTC                                        AS ANSWERED_AT_UTC,
+            DATEADD('DAY', :v_ret_days, CREATED_AT_UTC)::TIMESTAMP_NTZ AS RETENTION_EXPIRES_AT_UTC
+        FROM WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE
+    ) AS src
+    ON tgt.TRACE_ID = src.TRACE_ID
+    WHEN MATCHED THEN UPDATE SET
+        tgt.ANSWER_TEXT                = src.ANSWER_TEXT,
+        tgt.ANSWER_STATUS              = src.ANSWER_STATUS,
+        tgt.TOOLS_INVOKED              = src.TOOLS_INVOKED,
+        tgt.SQL_QUERY_IDS              = src.SQL_QUERY_IDS,
+        tgt.PRIMARY_QUERY_ID           = src.PRIMARY_QUERY_ID,
+        tgt.SEMANTIC_VIEWS_USED        = src.SEMANTIC_VIEWS_USED,
+        tgt.SEMANTIC_VERSION           = src.SEMANTIC_VERSION,
+        tgt.FRESHNESS_STATUS           = src.FRESHNESS_STATUS,
+        tgt.LATEST_OCCUPANCY_EVENT_UTC = src.LATEST_OCCUPANCY_EVENT_UTC,
+        tgt.LATEST_LEASE_UPDATE_UTC    = src.LATEST_LEASE_UPDATE_UTC,
+        tgt.LATEST_DOCUMENT_PARSED_UTC = src.LATEST_DOCUMENT_PARSED_UTC,
+        tgt.LATENCY_MS                 = src.LATENCY_MS
+    WHEN NOT MATCHED THEN INSERT (
+        ANSWER_LOG_ID, TRACE_ID, THREAD_ID, REQUEST_ID,
+        USER_NAME, USER_ROLE, AGENT_NAME,
+        QUESTION_TEXT, ANSWER_TEXT, ANSWER_STATUS,
+        TOOLS_INVOKED, SQL_QUERY_IDS, PRIMARY_QUERY_ID,
+        SEMANTIC_VIEWS_USED, SEMANTIC_VERSION, FRESHNESS_STATUS,
+        LATEST_OCCUPANCY_EVENT_UTC, LATEST_LEASE_UPDATE_UTC, LATEST_DOCUMENT_PARSED_UTC,
+        LATENCY_MS, ANSWERED_AT_UTC, RETENTION_EXPIRES_AT_UTC
+    ) VALUES (
+        src.ANSWER_LOG_ID, src.TRACE_ID, src.THREAD_ID, src.REQUEST_ID,
+        src.USER_NAME, src.USER_ROLE, src.AGENT_NAME,
+        src.QUESTION_TEXT, src.ANSWER_TEXT, src.ANSWER_STATUS,
+        src.TOOLS_INVOKED, src.SQL_QUERY_IDS, src.PRIMARY_QUERY_ID,
+        src.SEMANTIC_VIEWS_USED, src.SEMANTIC_VERSION, src.FRESHNESS_STATUS,
+        src.LATEST_OCCUPANCY_EVENT_UTC, src.LATEST_LEASE_UPDATE_UTC, src.LATEST_DOCUMENT_PARSED_UTC,
+        src.LATENCY_MS, src.ANSWERED_AT_UTC, src.RETENTION_EXPIRES_AT_UTC
+    );
+    v_ans_merged := SQLROWCOUNT;
+
+    MERGE INTO WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG AS tgt
+    USING (
+        SELECT
+            'FBK-' || FEEDBACK_ID                             AS FEEDBACK_LOG_ID,
+            FEEDBACK_ID                                       AS SOURCE_FEEDBACK_ID,
+            TRACE_ID,
+            UPPER(TRIM(USER_NAME))                            AS USER_NAME,
+            UPPER(TRIM(USER_ROLE))                            AS USER_ROLE,
+            FEEDBACK_IS_POSITIVE                              AS IS_POSITIVE,
+            FEEDBACK_CATEGORY,
+            FEEDBACK_COMMENT,
+            CREATED_AT_UTC,
+            DATEADD('DAY', :v_ret_days, CREATED_AT_UTC)::TIMESTAMP_NTZ AS RETENTION_EXPIRES_AT_UTC
+        FROM WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE
+        WHERE FEEDBACK_ID IS NOT NULL
+    ) AS src
+    ON tgt.SOURCE_FEEDBACK_ID = src.SOURCE_FEEDBACK_ID
+    WHEN NOT MATCHED THEN INSERT (
+        FEEDBACK_LOG_ID, SOURCE_FEEDBACK_ID, TRACE_ID, USER_NAME, USER_ROLE,
+        IS_POSITIVE, FEEDBACK_CATEGORY, FEEDBACK_COMMENT, CREATED_AT_UTC, RETENTION_EXPIRES_AT_UTC
+    ) VALUES (
+        src.FEEDBACK_LOG_ID, src.SOURCE_FEEDBACK_ID, src.TRACE_ID, src.USER_NAME, src.USER_ROLE,
+        src.IS_POSITIVE, src.FEEDBACK_CATEGORY, src.FEEDBACK_COMMENT, src.CREATED_AT_UTC, src.RETENTION_EXPIRES_AT_UTC
+    );
+    v_fb_merged := SQLROWCOUNT;
+
+    RETURN 'WS4->WS5 Audit Sync Complete: ANSWER_LOG merged=' || v_ans_merged || ', FEEDBACK_LOG merged=' || v_fb_merged;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 6. Audit Trail View (Readable by WS5 and WS1 Platform Admin)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW WORKPLACE_DEV.GOVERNANCE.V_ANSWER_AUDIT_TRAIL
+  COMMENT = 'WS5: Consolidated audit trail joining ANSWER_LOG with FEEDBACK_LOG for compliance & debugging.'
+AS
+SELECT
+    a.ANSWER_LOG_ID,
+    a.TRACE_ID,
+    a.THREAD_ID,
+    a.USER_NAME,
+    a.USER_ROLE,
+    a.AGENT_NAME,
+    a.QUESTION_TEXT,
+    a.ANSWER_STATUS,
+    a.PRIMARY_QUERY_ID,
+    a.SQL_QUERY_IDS,
+    a.SEMANTIC_VIEWS_USED,
+    a.SEMANTIC_VERSION,
+    a.FRESHNESS_STATUS,
+    a.LATEST_OCCUPANCY_EVENT_UTC,
+    a.LATENCY_MS,
+    a.ANSWERED_AT_UTC,
+    f.IS_POSITIVE       AS FEEDBACK_IS_POSITIVE,
+    f.FEEDBACK_CATEGORY,
+    f.REVIEW_STATUS     AS FEEDBACK_REVIEW_STATUS
+FROM WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG AS a
+LEFT JOIN WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG AS f
+    ON a.TRACE_ID = f.TRACE_ID;
+
+GRANT SELECT ON VIEW WORKPLACE_DEV.GOVERNANCE.V_ANSWER_AUDIT_TRAIL TO ROLE ROLE_WS1_PLATFORM_ADMIN;
+GRANT USAGE ON PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_ANSWER_LOG(
+    STRING, STRING, STRING, STRING, STRING, STRING, STRING, STRING, STRING,
+    VARIANT, VARIANT, VARIANT, STRING, STRING, TIMESTAMP_NTZ, TIMESTAMP_NTZ, TIMESTAMP_NTZ, NUMBER
+) TO ROLE ROLE_WS4_AGENTS;
