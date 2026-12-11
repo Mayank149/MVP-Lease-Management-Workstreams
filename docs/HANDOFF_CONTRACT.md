@@ -129,3 +129,41 @@ WS4 requires `MODIFY ON SNOWFLAKE INTELLIGENCE SNOWFLAKE_INTELLIGENCE_OBJECT_DEF
    - **Document Search Security (Section 6):** Because Cortex Search runs with Owner's Rights, `WORKPLACE_CONTEXT_AGENT` uses `SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`) rather than exposing `LEASE_CHUNKS_SEARCH` unfiltered. When WS5 attaches a Row Access Policy to `CURATED.DT_LEASE_CHUNKS`, allow `ROLE_WS3_DATA` / `ROLE_WS4_AGENTS` to keep search indexing functional while filtering `ROLE_PERSONA_*` rows via `GOVERNANCE.LEGAL_ASSIGNMENT`.
    - **Trace & Query Evidence (Handoff 8):** WS5 reads `WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE` (includes `USER_NAME`, `USER_ROLE`, `QUESTION_TEXT`, `ANSWER_TEXT`, `ANSWER_STATUS`, `TOOLS_INVOKED`, `SQL_QUERY_IDS`, `SEMANTIC_VERSION`, freshness timestamps, and linked feedback) to populate `GOVERNANCE.ANSWER_LOG` and reproduce evaluations.
 3. **Full WS4 Details:** See `ws4_agents_search/README.md`, `ws4_agents_search/docs/AGENT_TOOLS_AND_CONTRACTS.md`, and `ws4_agents_search/docs/SNOWFLAKE_ISSUES_AND_FIXES.md`.
+
+---
+
+## 7. WS2 Semantics & Reference Handoff Contract (WS2 -> WS3, WS4, WS5)
+
+Provisioned by **WS2 (Ishita)** in `ws2_semantics_reference/` under `WORKPLACE_DEV.REFERENCE` and `WORKPLACE_DEV.SEMANTIC`. Designed to run on top of WS1 + WS3 while plugging cleanly into WS3 enrichment hooks, WS4 Cortex Analyst tools, and WS5 Row Access / Masking Policies.
+
+### 7.1 Delivered Reference & Semantic Objects
+
+| Object (`WORKPLACE_DEV`) | Type | Key / Grain | Downstream Consumers |
+| :--- | :--- | :--- | :--- |
+| `REFERENCE.BUILDINGS` | Table | `BUILDING_ID` (`REGION`, `TIMEZONE_IANA`, `STREET_ADDRESS`) | WS3, WS4, WS5 (`REGION` policy) |
+| `REFERENCE.FLOORS` | Table | `FLOOR_ID` (`BUILDING_ID`, `FLOOR_NAME`) | WS3, WS4, WS5 |
+| `REFERENCE.SPACE_MASTER` | Table | `FLOOR_ID` (`TOTAL_DESKS`, `BOOKABLE_DESKS`, `CLOSURES`, `IS_FLOOR_CLOSED`) | WS3, WS2 `SV_UTILISATION`/`SV_WORKPLACE`, WS5 |
+| `REFERENCE.FLOOR_CROSSWALK` | Table | `SOURCE_FLOOR_CODE` -> `(CANONICAL_BUILDING_ID, CANONICAL_FLOOR_ID)` | WS3 (`08_reference_integration_hooks.sql`), WS2 |
+| `REFERENCE.NAME_CROSSWALK` | Table | `(ALIAS_TYPE, NORMALIZED_ALIAS, PARENT_BUILDING_ID)` | WS2, WS4 |
+| `REFERENCE.LEASE_METADATA` | Table | `LEASE_NUMBER` (`CANONICAL_BUILDING_ID`, `CANONICAL_FLOOR_ID`, `LANDLORD`) | WS2 `SV_LEASING`/`SV_WORKPLACE`, WS5 |
+| `REFERENCE.METRIC_DEFINITIONS` | Table | `METRIC_ID` (approved formulas, grain, denominator, closures, `v1.0.0`) | WS4, WS5 |
+| `REFERENCE.VERIFIED_TEST_QUESTIONS` | Table | `TEST_QUESTION_ID` (`>= 2` verified SQL & expected rules per metric) | WS4, WS5 evaluation suite |
+| `REFERENCE.V_UNMAPPED_SOURCE_IDENTIFIERS` | View | Audits WS3 `V_SOURCE_LOCATION_IDENTIFIERS` against `FLOOR_CROSSWALK` | WS2, WS3, WS5 |
+| `REFERENCE.SP_SYNC_SPACE_MASTER_FROM_CURATED` | Stored Procedure | Syncs `SPACE_MASTER` from WS3 `CURATED.DT_SPACE_CAPACITY` | WS3 (`ROLE_WS3_DATA`), WS2 |
+| `SEMANTIC.V_UTILISATION_HOURLY` | View | `(EVENT_HOUR_UTC, FLOOR_ID)` | `SV_UTILISATION`, `SV_WORKPLACE`, WS5 |
+| `SEMANTIC.V_LEASES_CANONICAL`, `V_LEASE_*_HISTORY_CANONICAL` | Views | `LEASE_NUMBER` / `*_HISTORY_ID` | `SV_LEASING`, `SV_WORKPLACE`, WS5 |
+| `SEMANTIC.V_WORKPLACE_FLOOR_MONTHLY` | View | `(EVENT_MONTH_UTC, FLOOR_ID)` | BI / SQL verification, WS5 |
+| `SEMANTIC.SV_UTILISATION` | Semantic View | `v1.0.0` (M1 Utilisation & closures) | WS4 (`UtilisationAnalyst`), WS1 MCP, WS5 |
+| `SEMANTIC.SV_LEASING` | Semantic View | `v1.0.0` (M3 Leasing & SCD2 history) | WS4 (`LeasingAnalyst`), WS1 MCP, WS5 |
+| `SEMANTIC.SV_WORKPLACE` | Semantic View | `v1.0.0` (M3 Cross-domain conformed star) | WS4 (`WorkplaceAnalyst`), WS5 |
+
+### 7.2 Workstream-Specific Handoff Rules (WS2)
+
+1. **WS2 <-> WS3 (Reference Loading & Enrichment):**
+   - WS3 owns loading/maintaining reference values (`ROLE_WS3_DATA` holds DML on `REFERENCE` tables and `USAGE` on `REFERENCE.SP_SYNC_SPACE_MASTER_FROM_CURATED()`).
+   - Once WS2 steps `01`–`02` are run, WS3 can uncomment `CURATED.V_OCCUPANCY_HOURLY_CANONICAL` in `ws3_data_freshness/sql/08_reference_integration_hooks.sql`.
+2. **WS2 -> WS4 (Agent Upgrade):**
+   - After WS2 creates `SV_UTILISATION`, `SV_LEASING`, and `SV_WORKPLACE`, run `ws4_agents_search/sql/05_attach_ws2_semantic_views.sql` (or `deploy_ws4.ps1 -Phase ws2_upgrade`) to attach all 3 Cortex Analyst tools to `WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT`.
+3. **WS2 <-> WS5 (Governance Propagation & Evaluation):**
+   - All `SEMANTIC.V_*` and `SEMANTIC.SV_*` objects query `CURATED.*` directly so WS5 Row Access and Masking Policies on `CURATED` tables enforce automatically against the caller's `CURRENT_USER()` / `CURRENT_ROLE()`.
+   - Full WS2 details: see `ws2_semantics_reference/README.md`, `ws2_semantics_reference/docs/SEMANTIC_CONTRACT_AND_METRICS.md`, and `ws2_semantics_reference/docs/SNOWFLAKE_ISSUES_AND_FIXES.md`.

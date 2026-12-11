@@ -7,7 +7,7 @@ Five connected workstreams sharing one Snowflake database (`WORKPLACE_DEV`), ali
 | Workstream | Owner | Scope | Status | Module Root |
 | :--- | :--- | :--- | :--- | :--- |
 | **WS1** | Guna | Platform and Access (`WORKPLACE_DEV`, warehouses, roles, Snowflake Intelligence) | Implemented | [`sql/`](sql/) & [`scripts/`](scripts/) |
-| **WS2** | Ishita | Semantics and Reference (`REFERENCE.*`, `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Pending | *Awaiting WS2* |
+| **WS2** | Ishita | Semantics and Reference (`REFERENCE.*`, `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Implemented | [`ws2_semantics_reference/`](ws2_semantics_reference/README.md) |
 | **WS3** | Pawani | Data and Freshness (`RAW.*`, `CURATED.*`, `AI_PARSE_DOCUMENT`, DMFs, simulator) | Implemented | [`ws3_data_freshness/`](ws3_data_freshness/README.md) |
 | **WS4** | Surya | Agents and Search (`AI.*`, Cortex Search, custom tools, Cortex Agent, threads/traces/feedback) | Implemented | [`ws4_agents_search/`](ws4_agents_search/README.md) |
 | **WS5** | Mayank Bansal | Governance and Evaluation (`GOVERNANCE.*`, Row Access/Masking policies, 20+ eval cases) | Pending | *Awaiting WS5* |
@@ -44,6 +44,21 @@ Run `sql/90_verify_ws1.sql` and confirm:
 1. All 6 schemas report `PASS` with their assigned workstream role owners.
 2. Both X-Small warehouses report `PASS` (`AUTO_SUSPEND <= 60`, bound to `RM_WORKPLACE_POC`).
 3. A signed-in user can switch to a persona role and execute under their actual `CURRENT_USER()` identity.
+
+---
+
+## WS2 · Ishita · Semantics and Reference
+
+Implemented in [`ws2_semantics_reference/`](ws2_semantics_reference/README.md) inside `WORKPLACE_DEV.REFERENCE` and `WORKPLACE_DEV.SEMANTIC`:
+- **Canonical Reference & Crosswalk Model (`WORKPLACE_DEV.REFERENCE`)**: `BUILDINGS`, `FLOORS`, `SPACE_MASTER` (with `CLOSURES` & `TIMEZONE_IANA`), `FLOOR_CROSSWALK`, `NAME_CROSSWALK`, `LEASE_METADATA`, `METRIC_DEFINITIONS`, `VERIFIED_TEST_QUESTIONS`, `V_UNMAPPED_SOURCE_IDENTIFIERS`, and `SP_SYNC_SPACE_MASTER_FROM_CURATED`.
+- **Governed Base Views & Three Semantic Views (`WORKPLACE_DEV.SEMANTIC`)**: `SV_UTILISATION` (M1), `SV_LEASING` (M3), and `SV_WORKPLACE` (M3 cross-domain star schema) with approved metric definitions (`v1.0.0`), synonyms, AI SQL generation rules, and `>= 2` verified test questions per metric.
+- **Zero-Breakage Plug-In**: Reads WS3 `CURATED.*` directly (preserving WS5 Row Access & Masking Policies) and attaches directly to WS4's `WORKPLACE_CONTEXT_AGENT` via `ws4_agents_search/sql/05_attach_ws2_semantic_views.sql`.
+
+Quick local validation:
+```powershell
+.\ws2_semantics_reference\scripts\deploy_ws2.ps1 -DryRun
+.\ws2_semantics_reference\scripts\verify_ws2.ps1 -DryRun
+```
 
 ---
 
