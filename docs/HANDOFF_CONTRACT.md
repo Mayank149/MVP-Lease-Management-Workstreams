@@ -93,3 +93,39 @@ WS3 requires `SNOWFLAKE.CORTEX_USER`, `EXECUTE TASK ON ACCOUNT`, and (on Enterpr
    - **Sensitive-field inventory:** `RAW.DESK_LOGON.PERSON_REF` is flagged as a synthetic personal identifier in `RAW` (readable by `ROLE_WS5_GOVERNANCE` for classification/audit; Personas blocked) and omitted from all `CURATED` objects.
    - **Policy attachment keys:** Attach Row Access / Masking policies on `LEASE_NUMBER` (`DT_LEASES_CURRENT`, `LEASE_RENT_HISTORY`, `LEASE_STAGE_HISTORY`, `DT_LEASE_DOCUMENTS_STRUCTURED`, `DT_LEASE_CHUNKS`) and floor/building keys (`DT_OCCUPANCY_HOURLY`, `DT_OCCUPANCY_DAILY`, `DT_OCCUPANCY_EVENTS`) per WS1 policy rules.
    - **Full column contracts:** See `ws3_data_freshness/docs/DATA_DICTIONARY.md` and `ws3_data_freshness/docs/SOURCE_DATA_INVENTORY.md`.
+
+---
+
+## 6. WS4 Agents & Search Handoff Contract (WS4 -> WS1, WS2, WS5)
+
+Provisioned by **WS4 (Surya)** in `ws4_agents_search/` under `WORKPLACE_DEV.AI` and registered in `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT`. Designed to run immediately on top of WS1 + WS3 while attaching WS2 Semantic Views and WS5 Governance hooks cleanly without modifying upstream scripts.
+
+### 6.1 Additive Admin Prerequisite (One-Time)
+WS4 requires `MODIFY ON SNOWFLAKE INTELLIGENCE SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` on `ROLE_WS4_AGENTS` and `CHANGE_TRACKING = TRUE` on `CURATED.DT_LEASE_CHUNKS`. Both are isolated in `ws4_agents_search/sql/00_ws4_prereq_grants_by_admin.sql` so WS1 and WS3 scripts remain untouched.
+
+### 6.2 Delivered AI Objects & Execution Boundaries
+
+| Object (`WORKPLACE_DEV.AI`) | Type | Caller / Owner Model | Downstream Consumers |
+| :--- | :--- | :--- | :--- |
+| `LEASE_CHUNKS_SEARCH` | Cortex Search Service | Owner's Rights index over `CURATED.DT_LEASE_CHUNKS` | WS4 (`SP_SEARCH_LEASE_CLAUSES`), WS1 MCP (`09_mcp_server_setup.sql`) |
+| `WORKPLACE_CONTEXT_AGENT` | Cortex Agent | Registered in `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` | `ROLE_PERSONA_BASE`, WS5, Snowsight Intelligence |
+| `SP_SEARCH_LEASE_CLAUSES` | Stored Procedure | `EXECUTE AS CALLER` | Agent (`LeaseClauseSearch` tool), `ROLE_PERSONA_BASE` |
+| `SP_GET_DATA_FRESHNESS` | Stored Procedure | `EXECUTE AS CALLER` | Agent (`DataFreshnessCheck` tool), `ROLE_PERSONA_BASE` |
+| `SP_LIST_SUPPORTED_CAPABILITIES` | Stored Procedure | `EXECUTE AS CALLER` | Agent (`SupportedCapabilitiesCheck` tool), WS5 |
+| `SP_START_AGENT_THREAD` | Stored Procedure | `EXECUTE AS OWNER` | `ROLE_PERSONA_BASE`, WS5 |
+| `SP_GET_MY_THREAD_HISTORY` | Stored Procedure | `EXECUTE AS OWNER` (filtered by `CURRENT_USER()`) | `SP_RUN_AGENT_WITH_TRACE` |
+| `SP_RUN_AGENT_WITH_TRACE` | Stored Procedure | `EXECUTE AS CALLER` | Automated SQL verification, WS5 evaluation runner |
+| `SP_LOG_AGENT_TRACE` | Stored Procedure | `EXECUTE AS OWNER` | `SP_RUN_AGENT_WITH_TRACE`, REST/UI trace capture |
+| `SP_SUBMIT_AGENT_FEEDBACK` | Stored Procedure | `EXECUTE AS OWNER` | `ROLE_PERSONA_BASE`, WS5 |
+| `AGENT_THREADS`, `AGENT_INTERACTION_TRACES`, `AGENT_FEEDBACK` | Tables | Restricted (`ROLE_WS4_AGENTS`, `ROLE_WS5_GOVERNANCE`) | WS5 audit & evaluation |
+| `V_AGENT_TRACE_EXPORT`, `V_AGENT_FEEDBACK_SUMMARY`, `V_WS5_EVALUATION_EVIDENCE` | Views | `SELECT` granted to `ROLE_WS5_GOVERNANCE` | WS5 (`GOVERNANCE.ANSWER_LOG`, evaluation suite) |
+
+### 6.3 Workstream-Specific Handoff Rules (WS4)
+
+1. **WS2 -> WS4 (Semantic Views Attachment):**
+   - Baseline deployment (`04_cortex_agent_baseline.sql`) runs cleanly before WS2 exists.
+   - Once Ishita (WS2) creates `WORKPLACE_DEV.SEMANTIC.SV_UTILISATION`, `SV_LEASING`, and/or `SV_WORKPLACE`, run `ws4_agents_search/sql/05_attach_ws2_semantic_views.sql` (or `deploy_ws4.ps1 -Phase ws2_upgrade`) to dynamically attach Cortex Analyst tools for each deployed semantic view without altering WS4 custom tools.
+2. **WS4 <-> WS5 (Row Access Security & Trace Auditability):**
+   - **Document Search Security (Section 6):** Because Cortex Search runs with Owner's Rights, `WORKPLACE_CONTEXT_AGENT` uses `SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`) rather than exposing `LEASE_CHUNKS_SEARCH` unfiltered. When WS5 attaches a Row Access Policy to `CURATED.DT_LEASE_CHUNKS`, allow `ROLE_WS3_DATA` / `ROLE_WS4_AGENTS` to keep search indexing functional while filtering `ROLE_PERSONA_*` rows via `GOVERNANCE.LEGAL_ASSIGNMENT`.
+   - **Trace & Query Evidence (Handoff 8):** WS5 reads `WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE` (includes `USER_NAME`, `USER_ROLE`, `QUESTION_TEXT`, `ANSWER_TEXT`, `ANSWER_STATUS`, `TOOLS_INVOKED`, `SQL_QUERY_IDS`, `SEMANTIC_VERSION`, freshness timestamps, and linked feedback) to populate `GOVERNANCE.ANSWER_LOG` and reproduce evaluations.
+3. **Full WS4 Details:** See `ws4_agents_search/README.md`, `ws4_agents_search/docs/AGENT_TOOLS_AND_CONTRACTS.md`, and `ws4_agents_search/docs/SNOWFLAKE_ISSUES_AND_FIXES.md`.
