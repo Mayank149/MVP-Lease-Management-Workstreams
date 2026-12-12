@@ -19,6 +19,7 @@ param(
     [string]$Phase = "all",
     [int]$FromStep = 0,
     [int]$ToStep = 7,
+    [switch]$AttachWs4,
     [switch]$DryRun
 )
 
@@ -75,6 +76,13 @@ foreach ($relPath in $FilesToRun) {
 if ($DryRun) {
     Write-Host ""
     Write-Host "[DRY RUN] All WS2 SQL modules verified locally. No Snowflake commands executed." -ForegroundColor Yellow
+    if ($AttachWs4) {
+        $Ws4AttachSql = Join-Path (Split-Path $Ws2Root -Parent) "ws4_agents_search\sql\05_attach_ws2_semantic_views.sql"
+        if (-not (Test-Path $Ws4AttachSql)) {
+            throw "Missing WS4 attach script: $Ws4AttachSql"
+        }
+        Write-Host "[DRY RUN] -AttachWs4 verified: would run $Ws4AttachSql after WS2." -ForegroundColor Yellow
+    }
     Write-Host "Note: Steps 00..07 run under ROLE_WS2_SEMANTICS on WH_WORKPLACE_APP_XS." -ForegroundColor Yellow
     exit 0
 }
@@ -111,6 +119,24 @@ foreach ($relPath in $FilesToRun) {
         throw "Execution failed for $relPath (exit code $LASTEXITCODE). Check ws2_semantics_reference/docs/SNOWFLAKE_ISSUES_AND_FIXES.md."
     }
     Write-Host "[OK] $relPath completed." -ForegroundColor Green
+}
+
+if ($AttachWs4) {
+    $Ws4AttachSql = Join-Path (Split-Path $Ws2Root -Parent) "ws4_agents_search\sql\05_attach_ws2_semantic_views.sql"
+    if (-not (Test-Path $Ws4AttachSql)) {
+        throw "Missing WS4 attach script: $Ws4AttachSql"
+    }
+    Write-Host "--> Attaching WS2 Semantic Views to WS4 WORKPLACE_CONTEXT_AGENT ..." -ForegroundColor Cyan
+    if ($SelectedTool -eq "snow") {
+        & snow sql -c $Connection -f $Ws4AttachSql
+    }
+    else {
+        & snowsql -c $Connection -f $Ws4AttachSql -o exit_on_error=true
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "WS4 attach failed (exit code $LASTEXITCODE)."
+    }
+    Write-Host "[OK] WS4 agent upgraded with WS2 Semantic Views." -ForegroundColor Green
 }
 
 Write-Host ""

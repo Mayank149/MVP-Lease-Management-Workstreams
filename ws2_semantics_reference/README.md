@@ -47,8 +47,19 @@ Implements the **Semantics and Reference** workstream of the Snowflake Context L
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Exact Snowflake troubleshooting & action guide for WS2
 - [`scripts/deploy_ws2.ps1`](scripts/deploy_ws2.ps1) & [`scripts/verify_ws2.ps1`](scripts/verify_ws2.ps1) — Dry-run & CLI runners
 
+---
+
+## How WS2 Connects to WS1, WS3, WS4, and WS5
+
+| Connected Workstream | How WS2 Connects | Activation / Verification |
+| :--- | :--- | :--- |
+| **WS1 (Platform)** | Runs inside WS1's `WORKPLACE_DEV.REFERENCE` & `SEMANTIC` under `ROLE_WS2_SEMANTICS` + `WH_WORKPLACE_APP_XS`; exposes `SV_UTILISATION` & `SV_LEASING` for optional MCP (`sql/optional_m3/09_mcp_server_setup.sql`). | `00_ws2_prereq_checks_and_grants.sql` & `07_ws3_ws4_ws5_integration_hooks.sql` |
+| **WS3 (Data)** | Reads `CURATED.DT_*`, `LEASE_*_HISTORY`, `V_SOURCE_LOCATION_IDENTIFIERS`; exports `FLOOR_CROSSWALK`, `BUILDINGS`, `FLOORS`, `SPACE_MASTER`, and `SP_SYNC_SPACE_MASTER_FROM_CURATED()` to WS3. | Run WS3 `00`–`08` before WS2 `03`–`06`; optionally uncomment `V_OCCUPANCY_HOURLY_CANONICAL` in `ws3_data_freshness/sql/08_reference_integration_hooks.sql` |
+| **WS4 (Agents)** | Exposes `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE` (`SELECT, REFERENCES` granted to `ROLE_WS4_AGENTS`). | Run `ws4_agents_search/sql/05_attach_ws2_semantic_views.sql` (or `deploy_ws2.ps1 -AttachWs4`) |
+| **WS5 (Governance)** | Provides `REFERENCE.BUILDINGS(REGION)`, `FLOOR_CROSSWALK`, `LEASE_METADATA(LEASE_NUMBER, LANDLORD)`, `METRIC_DEFINITIONS`, `VERIFIED_TEST_QUESTIONS`, and `SEMANTIC.V_*` views so WS5 Row Access & Masking policies propagate automatically. | Run WS5 `02_classification_tags_and_masking.sql` & `03_row_access_policies.sql` after WS2 |
+
 ### Quick Local Validation (PowerShell)
 ```powershell
-.\ws2_semantics_reference\scripts\deploy_ws2.ps1 -DryRun
+.\ws2_semantics_reference\scripts\deploy_ws2.ps1 -DryRun -AttachWs4
 .\ws2_semantics_reference\scripts\verify_ws2.ps1 -DryRun
 ```
