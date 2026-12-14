@@ -22,6 +22,7 @@ USE WAREHOUSE WH_WORKPLACE_APP_XS;
 USE DATABASE WORKPLACE_DEV;
 USE SCHEMA AI;
 
+EXECUTE IMMEDIATE $$
 DECLARE
     sv_names        ARRAY   DEFAULT ARRAY_CONSTRUCT();
     has_utilisation BOOLEAN DEFAULT FALSE;
@@ -30,6 +31,7 @@ DECLARE
     tools_yaml      STRING  DEFAULT '';
     resources_yaml  STRING  DEFAULT '';
     sample_q_yaml   STRING  DEFAULT '';
+    dollar2         STRING  DEFAULT CHR(36) || CHR(36);
     full_ddl        STRING;
 BEGIN
     BEGIN
@@ -102,7 +104,7 @@ BEGIN
     full_ddl := 'CREATE OR REPLACE AGENT WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT
   COMMENT = ''WS4: Workplace & Lease Context Agent (WS2 Semantic Views attached dynamically).''
   PROFILE = ''{"display_name": "Workplace Context Assistant", "color": "blue"}''
-  FROM SPECIFICATION \$\$
+  FROM SPECIFICATION ' || :dollar2 || '
     models:
       orchestration: auto
 
@@ -195,7 +197,7 @@ BEGIN
         execution_environment:
           type: "warehouse"
           warehouse: "WH_WORKPLACE_APP_XS"
-  \$\$;';
+  ' || :dollar2 || ';';
 
     EXECUTE IMMEDIATE :full_ddl;
 

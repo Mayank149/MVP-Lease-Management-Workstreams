@@ -4,9 +4,12 @@
 -- Purpose: Create EXECUTE AS CALLER custom tools in WORKPLACE_DEV.AI for:
 --   1. SP_GET_DATA_FRESHNESS       : Exposes actual data & ingestion timestamps
 --                                    from WS3 CURATED.V_DATA_FRESHNESS_SUMMARY
---   2. SP_SEARCH_LEASE_CLAUSES     : Caller-governed Cortex Search wrapper that
---                                    enforces WS5 Row Access Policies on
---                                    CURATED.DT_LEASE_CHUNKS under caller role
+--   2. SP_SEARCH_LEASE_CLAUSES     : Caller-governed search wrapper that
+--                                    uses Cortex Search (LEASE_CHUNKS_SEARCH)
+--                                    when available, or falls back cleanly to
+--                                    ranked SQL keyword/phrase search over
+--                                    CURATED.DT_LEASE_CHUNKS on trial accounts,
+--                                    always enforcing WS5 Row Access Policies.
 --   3. SP_LIST_SUPPORTED_CAPABILITIES : Inspects live semantic views & tools so
 --                                    the agent refuses unsupported asks honestly
 --
@@ -34,8 +37,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_GET_DATA_FRESHNESS(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS CALLER
 COMMENT = 'WS4 Custom Tool: Returns real-time dataset freshness & timestamps from WS3 V_DATA_FRESHNESS_SUMMARY.'
+EXECUTE AS CALLER
 AS
 $$
 DECLARE
@@ -110,8 +113,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES(
 )
 RETURNS VARIANT
 LANGUAGE SQL
+COMMENT = 'WS4 Custom Tool: Caller-governed lease clause search (Cortex Search with trial-safe SQL keyword fallback) enforcing Row Access Policies.'
 EXECUTE AS CALLER
-COMMENT = 'WS4 Custom Tool: Caller-governed Cortex Search wrapper enforcing Row Access Policies on lease chunks.'
 AS
 $$
 DECLARE
@@ -123,6 +126,8 @@ DECLARE
     auth_lease_count   NUMBER  DEFAULT 0;
     lease_or_filters   VARIANT;
     exact_bldg_match   STRING  DEFAULT NULL;
+    has_cortex_search  BOOLEAN DEFAULT FALSE;
+    search_mode        STRING  DEFAULT 'SQL_KEYWORD_FALLBACK';
     search_filter      VARIANT;
     search_payload     STRING;
     raw_preview        VARIANT;
@@ -157,82 +162,173 @@ BEGIN
         );
     END IF;
 
-    -- Optional exact building attribute match only when it matches an extracted label
-    IF (:clean_building IS NOT NULL) THEN
-        SELECT MAX(BUILDING_EXTRACTED)
-        INTO :exact_bldg_match
-        FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS
-        WHERE BUILDING_EXTRACTED ILIKE '%' || :clean_building || '%';
-    END IF;
+    -- Check whether Cortex Search service LEASE_CHUNKS_SEARCH is deployed
+    BEGIN
+        SHOW CORTEX SEARCH SERVICES LIKE 'LEASE_CHUNKS_SEARCH' IN SCHEMA WORKPLACE_DEV.AI;
+        SELECT COUNT(*) > 0
+        INTO :has_cortex_search
+        FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
+    EXCEPTION
+        WHEN OTHER THEN
+            has_cortex_search := FALSE;
+    END;
 
-    -- Step 2: Compose Cortex Search filter constrained strictly to authorized leases
-    IF (:use_latest_only AND :exact_bldg_match IS NOT NULL) THEN
-        search_filter := OBJECT_CONSTRUCT(
-            '@and', ARRAY_CONSTRUCT(
-                OBJECT_CONSTRUCT('@or', :lease_or_filters),
-                OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('IS_LATEST_VERSION', TRUE)),
-                OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('BUILDING_EXTRACTED', :exact_bldg_match))
-            )
-        );
-    ELSEIF (:use_latest_only) THEN
-        search_filter := OBJECT_CONSTRUCT(
-            '@and', ARRAY_CONSTRUCT(
-                OBJECT_CONSTRUCT('@or', :lease_or_filters),
-                OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('IS_LATEST_VERSION', TRUE))
-            )
-        );
-    ELSE
-        search_filter := OBJECT_CONSTRUCT('@or', :lease_or_filters);
-    END IF;
+    IF (:has_cortex_search) THEN
+        search_mode := 'CORTEX_SEARCH';
 
-    search_payload := TO_JSON(
-        OBJECT_CONSTRUCT(
-            'query', :clean_query,
-            'columns', ARRAY_CONSTRUCT(
-                'CHUNK_ID', 'LEASE_NUMBER', 'DOCUMENT_VERSION', 'IS_LATEST_VERSION',
-                'FILE_NAME', 'BUILDING_EXTRACTED', 'FLOOR_EXTRACTED',
-                'CHUNK_SECTION', 'CHUNK_TEXT', 'PARSED_AT'
-            ),
-            'filter', :search_filter,
-            'limit', :capped_limit
-        )
-    );
+        -- Optional exact building attribute match only when it matches an extracted label
+        IF (:clean_building IS NOT NULL) THEN
+            SELECT MAX(BUILDING_EXTRACTED)
+            INTO :exact_bldg_match
+            FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS
+            WHERE BUILDING_EXTRACTED ILIKE '%' || :clean_building || '%';
+        END IF;
 
-    -- Step 3: Execute Cortex Search Preview
-    raw_preview := PARSE_JSON(
-        SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
-            'WORKPLACE_DEV.AI.LEASE_CHUNKS_SEARCH',
-            :search_payload
-        )
-    );
+        -- Step 2: Compose Cortex Search filter constrained strictly to authorized leases
+        IF (:use_latest_only AND :exact_bldg_match IS NOT NULL) THEN
+            search_filter := OBJECT_CONSTRUCT(
+                '@and', ARRAY_CONSTRUCT(
+                    OBJECT_CONSTRUCT('@or', :lease_or_filters),
+                    OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('IS_LATEST_VERSION', TRUE)),
+                    OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('BUILDING_EXTRACTED', :exact_bldg_match))
+                )
+            );
+        ELSEIF (:use_latest_only) THEN
+            search_filter := OBJECT_CONSTRUCT(
+                '@and', ARRAY_CONSTRUCT(
+                    OBJECT_CONSTRUCT('@or', :lease_or_filters),
+                    OBJECT_CONSTRUCT('@eq', OBJECT_CONSTRUCT('IS_LATEST_VERSION', TRUE))
+                )
+            );
+        ELSE
+            search_filter := OBJECT_CONSTRUCT('@or', :lease_or_filters);
+        END IF;
 
-    -- Step 4: Post-filter returned CHUNK_IDs against caller-governed CURATED.DT_LEASE_CHUNKS
-    SELECT COALESCE(
-        ARRAY_AGG(
+        search_payload := TO_JSON(
             OBJECT_CONSTRUCT(
-                'chunk_id', c.CHUNK_ID,
-                'lease_number', c.LEASE_NUMBER,
-                'document_version', c.DOCUMENT_VERSION,
-                'is_latest_version', c.IS_LATEST_VERSION,
-                'file_name', c.FILE_NAME,
-                'building', c.BUILDING_EXTRACTED,
-                'floor', c.FLOOR_EXTRACTED,
-                'section', c.CHUNK_SECTION,
-                'clause_text', c.CHUNK_TEXT,
-                'parsed_at_utc', c.PARSED_AT
+                'query', :clean_query,
+                'columns', ARRAY_CONSTRUCT(
+                    'CHUNK_ID', 'LEASE_NUMBER', 'DOCUMENT_VERSION', 'IS_LATEST_VERSION',
+                    'FILE_NAME', 'BUILDING_EXTRACTED', 'FLOOR_EXTRACTED',
+                    'CHUNK_SECTION', 'CHUNK_TEXT', 'PARSED_AT'
+                ),
+                'filter', :search_filter,
+                'limit', :capped_limit
             )
-        ) WITHIN GROUP (ORDER BY f.INDEX ASC),
-        ARRAY_CONSTRUCT()
-    )
-    INTO :final_results
-    FROM LATERAL FLATTEN(INPUT => :raw_preview:results) AS f
-    INNER JOIN WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS AS c
-        ON c.CHUNK_ID = f.VALUE:CHUNK_ID::STRING
-    WHERE (:clean_lease IS NULL OR UPPER(TRIM(c.LEASE_NUMBER)) = :clean_lease)
-      AND (:use_latest_only = FALSE OR c.IS_LATEST_VERSION = TRUE);
+        );
+
+        -- Step 3: Execute Cortex Search Preview
+        raw_preview := PARSE_JSON(
+            SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
+                'WORKPLACE_DEV.AI.LEASE_CHUNKS_SEARCH',
+                :search_payload
+            )
+        );
+
+        -- Step 4: Post-filter returned CHUNK_IDs against caller-governed CURATED.DT_LEASE_CHUNKS
+        SELECT COALESCE(
+            ARRAY_AGG(
+                OBJECT_CONSTRUCT(
+                    'chunk_id', c.CHUNK_ID,
+                    'lease_number', c.LEASE_NUMBER,
+                    'document_version', c.DOCUMENT_VERSION,
+                    'is_latest_version', c.IS_LATEST_VERSION,
+                    'file_name', c.FILE_NAME,
+                    'building', c.BUILDING_EXTRACTED,
+                    'floor', c.FLOOR_EXTRACTED,
+                    'section', c.CHUNK_SECTION,
+                    'clause_text', c.CHUNK_TEXT,
+                    'parsed_at_utc', c.PARSED_AT
+                )
+            ) WITHIN GROUP (ORDER BY f.INDEX ASC),
+            ARRAY_CONSTRUCT()
+        )
+        INTO :final_results
+        FROM LATERAL FLATTEN(INPUT => :raw_preview:results) AS f
+        INNER JOIN WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS AS c
+            ON c.CHUNK_ID = f.VALUE:CHUNK_ID::STRING
+        WHERE (:clean_lease IS NULL OR UPPER(TRIM(c.LEASE_NUMBER)) = :clean_lease)
+          AND (:use_latest_only = FALSE OR c.IS_LATEST_VERSION = TRUE);
+    ELSE
+        -- Trial-native fallback: caller-governed BM25 + stemming + lease-synonym scoring
+        -- using AI.FN_SCORE_LEASE_CHUNK over CURATED.DT_LEASE_CHUNKS (enforces WS5 RAPs).
+        search_mode := 'TRIAL_BM25_SYNONYM';
+
+        SELECT COALESCE(
+            ARRAY_AGG(
+                OBJECT_CONSTRUCT(
+                    'chunk_id', s.CHUNK_ID,
+                    'lease_number', s.LEASE_NUMBER,
+                    'document_version', s.DOCUMENT_VERSION,
+                    'is_latest_version', s.IS_LATEST_VERSION,
+                    'file_name', s.FILE_NAME,
+                    'building', s.BUILDING_EXTRACTED,
+                    'floor', s.FLOOR_EXTRACTED,
+                    'section', s.CHUNK_SECTION,
+                    'clause_text', s.CHUNK_TEXT,
+                    'parsed_at_utc', s.PARSED_AT,
+                    'relevance_score', s.RELEVANCE_SCORE,
+                    'matched_terms', s.MATCHED_TERMS,
+                    'matched_synonyms', s.MATCHED_SYNONYMS,
+                    'exact_phrase', s.EXACT_PHRASE
+                )
+            ) WITHIN GROUP (ORDER BY s.RELEVANCE_SCORE DESC, s.PARSED_AT DESC, s.CHUNK_INDEX ASC),
+            ARRAY_CONSTRUCT()
+        )
+        INTO :final_results
+        FROM (
+            SELECT
+                scored.CHUNK_ID,
+                scored.LEASE_NUMBER,
+                scored.DOCUMENT_VERSION,
+                scored.IS_LATEST_VERSION,
+                scored.FILE_NAME,
+                scored.BUILDING_EXTRACTED,
+                scored.FLOOR_EXTRACTED,
+                scored.CHUNK_SECTION,
+                scored.CHUNK_TEXT,
+                scored.PARSED_AT,
+                scored.CHUNK_INDEX,
+                scored.SCORE_OBJ:score::FLOAT         AS RELEVANCE_SCORE,
+                scored.SCORE_OBJ:matched_terms        AS MATCHED_TERMS,
+                scored.SCORE_OBJ:matched_synonyms     AS MATCHED_SYNONYMS,
+                scored.SCORE_OBJ:exact_phrase::BOOLEAN AS EXACT_PHRASE
+            FROM (
+                SELECT
+                    c.CHUNK_ID,
+                    c.LEASE_NUMBER,
+                    c.DOCUMENT_VERSION,
+                    c.IS_LATEST_VERSION,
+                    c.FILE_NAME,
+                    c.BUILDING_EXTRACTED,
+                    c.FLOOR_EXTRACTED,
+                    c.CHUNK_SECTION,
+                    c.CHUNK_TEXT,
+                    c.PARSED_AT,
+                    c.CHUNK_INDEX,
+                    WORKPLACE_DEV.AI.FN_SCORE_LEASE_CHUNK(
+                        :clean_query,
+                        c.CHUNK_TEXT,
+                        c.CHUNK_SECTION,
+                        c.LEASE_NUMBER,
+                        c.BUILDING_EXTRACTED,
+                        c.FLOOR_EXTRACTED
+                    ) AS SCORE_OBJ
+                FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS AS c
+                WHERE (:clean_lease IS NULL OR UPPER(TRIM(c.LEASE_NUMBER)) = :clean_lease)
+                  AND (:use_latest_only = FALSE OR c.IS_LATEST_VERSION = TRUE)
+                  AND (:clean_building IS NULL OR c.BUILDING_EXTRACTED ILIKE '%' || :clean_building || '%' OR c.CHUNK_TEXT ILIKE '%' || :clean_building || '%')
+                  AND NULLIF(TRIM(c.CHUNK_TEXT), '') IS NOT NULL
+            ) AS scored
+            WHERE scored.SCORE_OBJ:score::FLOAT > 0
+            ORDER BY RELEVANCE_SCORE DESC, scored.PARSED_AT DESC, scored.CHUNK_INDEX ASC
+            LIMIT :capped_limit
+        ) AS s;
+    END IF;
 
     RETURN OBJECT_CONSTRUCT(
         'status', IFF(ARRAY_SIZE(:final_results) > 0, 'OK', 'NO_MATCHING_CLAUSES'),
+        'search_mode', :search_mode,
         'evaluated_as_user', UPPER(TRIM(CURRENT_USER())),
         'evaluated_as_role', CURRENT_ROLE(),
         'authorized_lease_count', :auth_lease_count,
@@ -251,8 +347,8 @@ $$;
 CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_LIST_SUPPORTED_CAPABILITIES()
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS CALLER
 COMMENT = 'WS4 Custom Tool: Reports live semantic views and tools available to the current caller.'
+EXECUTE AS CALLER
 AS
 $$
 DECLARE

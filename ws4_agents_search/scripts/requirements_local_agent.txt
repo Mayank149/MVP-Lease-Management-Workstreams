@@ -1,0 +1,5 @@
+# Minimal dependencies for WS4 local trial agent bridge
+# (google-genai is used for LLM tool-calling since Snowflake trial blocks AI_COMPLETE/DATA_AGENT_RUN)
+snowflake-connector-python>=3.12.0
+google-genai>=1.0.0
+python-dotenv>=1.0.0

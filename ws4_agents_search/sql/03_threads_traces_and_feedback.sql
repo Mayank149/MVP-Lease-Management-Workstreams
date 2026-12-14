@@ -93,8 +93,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_START_AGENT_THREAD(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS OWNER
 COMMENT = 'WS4: Initializes a tracked conversation thread for multi-turn follow-ups.'
+EXECUTE AS OWNER
 AS
 $$
 DECLARE
@@ -107,9 +107,8 @@ BEGIN
     INSERT INTO WORKPLACE_DEV.AI.AGENT_THREADS (
         THREAD_ID, SNOWFLAKE_THREAD_ID, USER_NAME, USER_ROLE, AGENT_NAME, ORIGIN_APPLICATION
     )
-    VALUES (
-        :new_thread_id, NULL, :norm_user, :eff_role, :norm_agent, :norm_app
-    );
+    SELECT
+        :new_thread_id, NULL, :norm_user, :eff_role, :norm_agent, :norm_app;
 
     RETURN OBJECT_CONSTRUCT(
         'status', 'CREATED',
@@ -142,8 +141,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_LOG_AGENT_TRACE(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS OWNER
 COMMENT = 'WS4: Persists an auditable agent interaction trace with query IDs and freshness.'
+EXECUTE AS OWNER
 AS
 $$
 DECLARE
@@ -152,6 +151,8 @@ DECLARE
     eff_thread   STRING DEFAULT COALESCE(NULLIF(TRIM(:THREAD_ID), ''), UUID_STRING());
     eff_role     STRING DEFAULT COALESCE(NULLIF(TRIM(:CALLER_ROLE), ''), CURRENT_ROLE());
     eff_status   STRING DEFAULT UPPER(COALESCE(NULLIF(TRIM(:ANSWER_STATUS), ''), 'ANSWERED'));
+    eff_agent    STRING DEFAULT COALESCE(NULLIF(TRIM(:AGENT_NAME), ''), 'WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT');
+    eff_msg_id   NUMBER DEFAULT COALESCE(:ASSISTANT_MESSAGE_ID, 0);
 BEGIN
     MERGE INTO WORKPLACE_DEV.AI.AGENT_THREADS AS tgt
     USING (SELECT :eff_thread AS THREAD_ID) AS src
@@ -165,8 +166,8 @@ BEGIN
     )
     VALUES (
         :eff_thread, :norm_user, :eff_role,
-        COALESCE(:AGENT_NAME, 'WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT'),
-        'DATA_AGENT_RUN', COALESCE(:ASSISTANT_MESSAGE_ID, 0), 1
+        :eff_agent,
+        'DATA_AGENT_RUN', :eff_msg_id, 1
     );
 
     INSERT INTO WORKPLACE_DEV.AI.AGENT_INTERACTION_TRACES (
@@ -175,15 +176,14 @@ BEGIN
         TOOLS_INVOKED, SQL_QUERY_IDS, SEMANTIC_VIEWS_USED, SEMANTIC_VERSION,
         DATA_FRESHNESS_SNAPSHOT, AGENT_RAW_RESPONSE, LATENCY_MS
     )
-    VALUES (
+    SELECT
         :new_trace_id, :eff_thread, COALESCE(:PARENT_MESSAGE_ID, 0), :ASSISTANT_MESSAGE_ID,
         :REQUEST_ID, :norm_user, :eff_role,
         COALESCE(:AGENT_NAME, 'WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT'),
         :QUESTION_TEXT, :ANSWER_TEXT, :eff_status,
         :TOOLS_INVOKED, :SQL_QUERY_IDS, :SEMANTIC_VIEWS_USED,
         COALESCE(:SEMANTIC_VERSION, 'PRE_WS2_BASELINE'),
-        :DATA_FRESHNESS_SNAPSHOT, :AGENT_RAW_RESPONSE, :LATENCY_MS
-    );
+        :DATA_FRESHNESS_SNAPSHOT, :AGENT_RAW_RESPONSE, :LATENCY_MS;
 
     RETURN OBJECT_CONSTRUCT(
         'status', 'LOGGED',
@@ -207,8 +207,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_SUBMIT_AGENT_FEEDBACK(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS OWNER
 COMMENT = 'WS4: Captures positive/negative user feedback linked to agent trace & thread.'
+EXECUTE AS OWNER
 AS
 $$
 DECLARE
@@ -220,12 +220,11 @@ BEGIN
         FEEDBACK_ID, TRACE_ID, THREAD_ID, REQUEST_ID, USER_NAME, USER_ROLE,
         IS_POSITIVE, FEEDBACK_CATEGORY, FEEDBACK_COMMENT
     )
-    VALUES (
+    SELECT
         :new_fb_id, :TRACE_ID, :THREAD_ID, :REQUEST_ID, :norm_user, :eff_role,
         COALESCE(:IS_POSITIVE, TRUE),
         UPPER(COALESCE(NULLIF(TRIM(:FEEDBACK_CATEGORY), ''), 'GENERAL')),
-        :FEEDBACK_COMMENT
-    );
+        :FEEDBACK_COMMENT;
 
     RETURN OBJECT_CONSTRUCT(
         'status', 'FEEDBACK_RECORDED',
@@ -242,8 +241,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_GET_MY_THREAD_HISTORY(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS OWNER
 COMMENT = 'WS4: Safely retrieves prior user/assistant turns for the caller own thread_id.'
+EXECUTE AS OWNER
 AS
 $$
 DECLARE
@@ -280,8 +279,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.AI.SP_RUN_AGENT_WITH_TRACE(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS CALLER
 COMMENT = 'WS4: Runs Cortex Agent under caller role via DATA_AGENT_RUN, attaches freshness, and logs trace + query_id.'
+EXECUTE AS CALLER
 AS
 $$
 DECLARE
@@ -376,7 +375,16 @@ BEGIN
         query_ids := ARRAY_PREPEND(:query_ids, :run_query_id);
     END IF;
 
-    IF (:answer_text ILIKE '%cannot answer%' OR :answer_text ILIKE '%not supported%' OR :answer_text ILIKE '%not available%') THEN
+    IF (:raw_resp:code IS NOT NULL OR :raw_resp:error_code IS NOT NULL OR (NULLIF(TRIM(:answer_text), '') IS NULL AND :raw_resp:message IS NOT NULL)) THEN
+        ans_status  := 'ERROR';
+        answer_text := COALESCE(
+            NULLIF(TRIM(:raw_resp:message::STRING), ''),
+            'DATA_AGENT_RUN returned an error (code ' || COALESCE(:raw_resp:code::STRING, :raw_resp:error_code::STRING, 'unknown') || ').'
+        );
+    ELSEIF (NULLIF(TRIM(:answer_text), '') IS NULL) THEN
+        ans_status  := 'ERROR';
+        answer_text := 'DATA_AGENT_RUN returned an empty response.';
+    ELSEIF (:answer_text ILIKE '%cannot answer%' OR :answer_text ILIKE '%not supported%' OR :answer_text ILIKE '%not available%') THEN
         ans_status := 'REFUSED_UNSUPPORTED';
     ELSEIF (:answer_text ILIKE '%do not have permission%' OR :answer_text ILIKE '%not authorized%') THEN
         ans_status := 'REFUSED_UNAUTHORIZED';

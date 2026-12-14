@@ -29,6 +29,7 @@ AS
 SELECT
     TRACE_ID,
     THREAD_ID,
+    TURN_COUNT,
     REQUEST_ID,
     USER_NAME,
     USER_ROLE,
