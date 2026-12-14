@@ -18,7 +18,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 | Workstream | Owner | Scope | Schemas / Surfaces | Status | Module Root |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **WS1** | Guna | Platform and Access | `WORKPLACE_DEV`, Warehouses, Roles, `SNOWFLAKE_INTELLIGENCE` | Implemented | [sql/](sql/) & [scripts/](scripts/) |
-| **WS2** | Ishita | Semantics and Reference | `REFERENCE.*`, `SEMANTIC.*` (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Implemented | [ws2_semantics_reference/](ws2_semantics_reference/README.md) |
+| **WS2** | Ishita | Semantics and Reference | `REFERENCE.*`, `SEMANTIC.*` (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Deployed & Verified | [ws2_semantics/](ws2_semantics/README.md) |
 | **WS3** | Pawani | Data and Freshness | `RAW.*`, `CURATED.*`, `AI_PARSE_DOCUMENT`, DMFs | Implemented | [ws3_data_freshness/](ws3_data_freshness/README.md) |
 | **WS4** | Surya | Agents and Search | `AI.*`, Cortex Search, Custom Tools, Cortex Agent, Traces | Implemented | [ws4_agents_search/](ws4_agents_search/README.md) |
 | **WS5** | Mayank Bansal | Governance and Evaluation | `GOVERNANCE.*`, RAPs, Masking, Tags, Audit Log, 24 Eval Cases | Implemented | [ws5_governance_evaluation/](ws5_governance_evaluation/README.md) |
@@ -37,15 +37,13 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## WS2: Semantics and Reference (Ishita)
 
-**30-Second Summary:** Reconciles inconsistent source building/floor/property codes into a canonical location model (`BUILDINGS`, `FLOORS`, `SPACE_MASTER`, `FLOOR_CROSSWALK`, `LEASE_METADATA`) and exposes three versioned (`v1.0.0`) Cortex Analyst Semantic Views (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) backed by approved metric formulas (`METRIC_DEFINITIONS`) and verified SQL test questions (`VERIFIED_TEST_QUESTIONS`).
+**30-Second Summary:** Reconciles all 18 unreconciled source building/floor/property codes from `CURATED.V_SOURCE_LOCATION_IDENTIFIERS` into a canonical location model (`BUILDINGS`, `FLOORS`, `SPACE_MASTER`, `LOCATION_CROSSWALK`) with resolved canonical views (`REFERENCE.V_*_RESOLVED`, `V_WORKPLACE_FLOOR_SUMMARY`) and exposes three native Snowflake Semantic Views (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) with approved metric definitions, synonyms, and verified `SEMANTIC_VIEW(...)` test queries.
 
-- **Important Components:** `REFERENCE` canonical tables and `SP_SYNC_SPACE_MASTER_FROM_CURATED`, governed base views (`SEMANTIC.V_*`), three Semantic Views (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`), and `V_WS2_HANDOFF_STATUS`.
-- **Execution Order:** `00_ws2_prereq_checks_and_grants.sql` through `07_ws3_ws4_ws5_integration_hooks.sql`, then `90_test_and_verify_ws2.sql`.
-- **Local Validation:**
-  ```powershell
-  .\ws2_semantics_reference\scripts\deploy_ws2.ps1 -DryRun
-  .\ws2_semantics_reference\scripts\verify_ws2.ps1 -DryRun
-  ```
+- **Important Components (`ws2_semantics/`):**
+  - `WORKPLACE_DEV.REFERENCE`: `BUILDINGS`, `FLOORS`, `SPACE_MASTER` (synced dynamically from `CURATED.DT_SPACE_CAPACITY`), `LOCATION_CROSSWALK`, `V_UNMAPPED_SOURCE_CODES`, `V_OCCUPANCY_HOURLY_RESOLVED`, `V_OCCUPANCY_DAILY_RESOLVED`, `V_LEASES_CURRENT_RESOLVED`, `V_LEASE_RENT_HISTORY_RESOLVED`, `V_LEASE_STAGE_HISTORY_RESOLVED`, `V_LEASE_DOCUMENTS_RESOLVED`, and `V_WORKPLACE_FLOOR_SUMMARY` (1:1 floor grain preventing rent fan-out).
+  - `WORKPLACE_DEV.SEMANTIC`: `SV_UTILISATION` (M1), `SV_LEASING` (M3), and `SV_WORKPLACE` (M3 cross-domain).
+- **Execution Order (Snowsight under `ROLE_WS2_SEMANTICS` & `WH_WORKPLACE_APP_XS`):** `01_reference_tables.sql` -> `02_seed_reference_and_resolved_views.sql` -> `03_semantic_view_utilisation.sql` -> `04_semantic_view_leasing.sql` -> `05_semantic_view_workplace.sql` -> `90_test_and_verify_ws2.sql`.
+- **Documentation:** [ws2_semantics/README.md](ws2_semantics/README.md) | [CANONICAL_MODEL_AND_CROSSWALK.md](ws2_semantics/docs/CANONICAL_MODEL_AND_CROSSWALK.md) | [METRIC_DEFINITIONS.md](ws2_semantics/docs/METRIC_DEFINITIONS.md) | [SNOWFLAKE_ISSUES_AND_FIXES.md](ws2_semantics/docs/SNOWFLAKE_ISSUES_AND_FIXES.md).
 
 ---
 
