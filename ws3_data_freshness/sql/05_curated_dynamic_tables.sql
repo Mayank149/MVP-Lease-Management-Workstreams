@@ -548,8 +548,12 @@ SELECT
 FROM WORKPLACE_DEV.CURATED.DT_LEASE_DOCUMENTS_STRUCTURED AS d,
 LATERAL FLATTEN(
     INPUT => SPLIT(
-        REGEXP_REPLACE(REGEXP_REPLACE(d.CONTENT_TEXT, '\\r\\n', '\\n'), '\\n{2,}', '\\n\\n'),
-        '\\n\\n'
+        REGEXP_REPLACE(
+            REPLACE(d.CONTENT_TEXT, CHR(13) || CHR(10), CHR(10)),
+            '\\n{2,}',
+            CHR(10) || CHR(10)
+        ),
+        CHR(10) || CHR(10)
     )
 ) AS f
 WHERE NULLIF(TRIM(f.VALUE::STRING), '') IS NOT NULL;

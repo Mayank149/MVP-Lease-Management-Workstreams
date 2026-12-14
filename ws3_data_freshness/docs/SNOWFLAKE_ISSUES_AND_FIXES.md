@@ -4,23 +4,26 @@ This guide lists every Snowflake prerequisite, privilege gap, edition constraint
 
 ---
 
-## 1. Missing Cortex Role on `ROLE_WS3_DATA` (Blocks `AI_PARSE_DOCUMENT`)
-**Symptom:** Running `04_lease_pdf_ai_parse.sql` fails with:
+## 1. `AI_PARSE_DOCUMENT` Blocked on Trial Accounts & Missing `CORTEX_USER`
+**Symptom A (Observed on 30-day Trial):**
+`AI function _AI_PARSE_DOCUMENT is not available for trial accounts.`
+
+**Symptom B (Privilege Error):**
 `SQL access control error: Insufficient privileges to operate on database role 'CORTEX_USER'` or `Unknown function AI_PARSE_DOCUMENT / not authorized`.
 
-**Why:** WS1's `sql/05_grants_and_contracts.sql` granted `SNOWFLAKE.CORTEX_USER` to WS1, WS2, WS4, WS5, and `ROLE_PERSONA_BASE`, **but omitted `ROLE_WS3_DATA`**.
+**Why:**
+- Snowflake disables `AI_PARSE_DOCUMENT` (`_AI_PARSE_DOCUMENT`) on 30-day free trial accounts without billing.
+- Additionally, WS1's `sql/05_grants_and_contracts.sql` granted `SNOWFLAKE.CORTEX_USER` to WS1, WS2, WS4, WS5, and `ROLE_PERSONA_BASE`, **but omitted `ROLE_WS3_DATA`**.
 
 **What to do:**
-Run `ws3_data_freshness/sql/00_ws3_prereq_grants_by_admin.sql` once as `ACCOUNTADMIN` (or have Guna/your Snowflake Account Admin run):
-```sql
-USE ROLE ACCOUNTADMIN;
-GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE ROLE_WS3_DATA;
-```
-Also verify cross-region inference is enabled if `AI_PARSE_DOCUMENT` is unavailable in your region:
-```sql
-USE ROLE ACCOUNTADMIN;
-ALTER ACCOUNT SET CORTEX_ENABLED_CROSS_REGION = 'ANY_REGION';
-```
+1. **For native `AI_PARSE_DOCUMENT`:** Upgrade the Snowflake trial account (attach billing or use a paid Snowflake account), ask `ACCOUNTADMIN` to run `ws3_data_freshness/sql/00_ws3_prereq_grants_by_admin.sql`, and enable cross-region inference if needed:
+   ```sql
+   USE ROLE ACCOUNTADMIN;
+   GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE ROLE_WS3_DATA;
+   ALTER ACCOUNT SET CORTEX_ENABLED_CROSS_REGION = 'ANY_REGION';
+   ```
+2. **Immediate trial check:** Test whether `SNOWFLAKE.CORTEX.PARSE_DOCUMENT(@WORKPLACE_DEV.RAW.STG_WS3_LEASE_DOCS, 'buildingC_floor3_lease.pdf', {'mode': 'LAYOUT'})` works on your trial region.
+3. **Trial workaround (unblocks WS3/WS4/WS5 today):** Run [`ws3_data_freshness/sql/04b_lease_pdf_trial_fallback.sql`](../sql/04b_lease_pdf_trial_fallback.sql) instead of `04_lease_pdf_ai_parse.sql`. It verifies the 5 PDFs exist in `@STG_WS3_LEASE_DOCS` and loads their exact text tagged `AI_PARSE_MODE = 'LAYOUT_TRIAL_FALLBACK'` so downstream Dynamic Tables and WS4 Cortex Search work cleanly on trial accounts.
 
 ---
 
