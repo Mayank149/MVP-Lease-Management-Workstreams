@@ -30,8 +30,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RUN_EVALUATION_SUITE(
 )
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS CALLER
 COMMENT = 'WS5 Evaluation Runner: Executes repeatable SQL/governance checks for EVALUATION_CASES and logs results.'
+EXECUTE AS CALLER
 AS
 $$
 DECLARE
@@ -45,6 +45,12 @@ DECLARE
     v_outcome      STRING;
     v_summary      STRING;
     v_qid          STRING;
+    v_case_id      STRING;
+    v_case_cat     STRING;
+    v_target_role  STRING;
+    v_test_user    STRING;
+    v_verif_sql    STRING;
+    v_include_hb   BOOLEAN DEFAULT COALESCE(:INCLUDE_HELD_BACK, FALSE);
     rs_cases       RESULTSET;
     rs_check       RESULTSET;
     c_cases CURSOR FOR
@@ -54,32 +60,41 @@ DECLARE
             TARGET_PERSONA_ROLE,
             TEST_USER_NAME,
             EXPECTED_BEHAVIOR,
-            VERIFICATION_SQL
+            VERIFICATION_SQL,
+            IS_HELD_BACK
         FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES
         WHERE IS_ACTIVE = TRUE
-          AND (:INCLUDE_HELD_BACK = TRUE OR IS_HELD_BACK = FALSE)
         ORDER BY CASE_ID;
 BEGIN
     INSERT INTO WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS (
         RUN_ID, RUN_LABEL, EXECUTION_MODE, INCLUDE_HELD_BACK,
         EXECUTED_BY_USER, EXECUTED_BY_ROLE, STATUS
-    ) VALUES (
+    )
+    SELECT
         :v_run_id, :RUN_LABEL, 'STRUCTURAL_SQL', COALESCE(:INCLUDE_HELD_BACK, FALSE),
-        UPPER(TRIM(CURRENT_USER())), CURRENT_ROLE(), 'RUNNING'
-    );
+        UPPER(TRIM(CURRENT_USER())), CURRENT_ROLE(), 'RUNNING';
 
     FOR rec IN c_cases DO
-        v_total := v_total + 1;
-        v_cnt := NULL;
-        v_qid := NULL;
+        IF (NOT v_include_hb AND rec.IS_HELD_BACK) THEN
+            CONTINUE;
+        END IF;
 
-        IF (rec.VERIFICATION_SQL IS NULL OR TRIM(rec.VERIFICATION_SQL) = '') THEN
+        v_total       := v_total + 1;
+        v_cnt         := NULL;
+        v_qid         := NULL;
+        v_case_id     := rec.CASE_ID;
+        v_case_cat    := rec.CASE_CATEGORY;
+        v_target_role := rec.TARGET_PERSONA_ROLE;
+        v_test_user   := rec.TEST_USER_NAME;
+        v_verif_sql   := rec.VERIFICATION_SQL;
+
+        IF (v_verif_sql IS NULL OR TRIM(v_verif_sql) = '') THEN
             v_outcome := 'SKIPPED';
             v_skipped := v_skipped + 1;
             v_summary := 'No VERIFICATION_SQL defined.';
         ELSE
             BEGIN
-                rs_check := (EXECUTE IMMEDIATE rec.VERIFICATION_SQL);
+                rs_check := (EXECUTE IMMEDIATE :v_verif_sql);
                 v_qid := LAST_QUERY_ID();
                 FOR r IN rs_check DO
                     v_cnt := r.CNT;
@@ -118,11 +133,11 @@ BEGIN
             RESULT_ID, RUN_ID, CASE_ID, CASE_CATEGORY,
             TARGET_PERSONA_ROLE, TEST_USER_NAME,
             OBSERVED_OUTCOME, ACTUAL_ROW_COUNT, ACTUAL_SUMMARY, QUERY_ID
-        ) VALUES (
-            'RES-' || UUID_STRING(), :v_run_id, rec.CASE_ID, rec.CASE_CATEGORY,
-            rec.TARGET_PERSONA_ROLE, rec.TEST_USER_NAME,
-            :v_outcome, :v_cnt, :v_summary, :v_qid
-        );
+        )
+        SELECT
+            'RES-' || UUID_STRING(), :v_run_id, :v_case_id, :v_case_cat,
+            :v_target_role, :v_test_user,
+            :v_outcome, :v_cnt, :v_summary, :v_qid;
     END FOR;
 
     v_pass_rate := ROUND(100.0 * v_passed / NULLIF(v_total - v_skipped, 0), 2);
@@ -172,8 +187,8 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_PERSONA_EVAL_RESU
 )
 RETURNS STRING
 LANGUAGE SQL
-EXECUTE AS OWNER
 COMMENT = 'WS5: Persists authentic multi-session persona test results from run_persona_security_eval.ps1.'
+EXECUTE AS OWNER
 AS
 $$
 BEGIN
@@ -192,11 +207,11 @@ BEGIN
         RESULT_ID, RUN_ID, CASE_ID, CASE_CATEGORY,
         TARGET_PERSONA_ROLE, TEST_USER_NAME,
         OBSERVED_OUTCOME, ACTUAL_ROW_COUNT, ACTUAL_SUMMARY, TRACE_ID, QUERY_ID
-    ) VALUES (
+    )
+    SELECT
         'RES-' || UUID_STRING(), :P_RUN_ID, :P_CASE_ID, :P_CASE_CATEGORY,
         UPPER(TRIM(:P_EXECUTED_AS_ROLE)), UPPER(TRIM(:P_EXECUTED_AS_USER)),
-        UPPER(TRIM(:P_OBSERVED_OUTCOME)), :P_ACTUAL_ROW_COUNT, :P_ACTUAL_SUMMARY, :P_TRACE_ID, :P_QUERY_ID
-    );
+        UPPER(TRIM(:P_OBSERVED_OUTCOME)), :P_ACTUAL_ROW_COUNT, :P_ACTUAL_SUMMARY, :P_TRACE_ID, :P_QUERY_ID;
 
     UPDATE WORKPLACE_DEV.GOVERNANCE.EVALUATION_RUNS r
     SET
@@ -232,8 +247,8 @@ GRANT USAGE ON PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RECORD_PERSONA_EVAL_RESULT(
 CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.GOVERNANCE.SP_RUN_SECURITY_BYPASS_TESTS()
 RETURNS VARIANT
 LANGUAGE SQL
-EXECUTE AS CALLER
 COMMENT = 'WS5 Security Gate: Verifies privilege isolation, caller-rights search, and sensitive-field classification.'
+EXECUTE AS CALLER
 AS
 $$
 DECLARE
