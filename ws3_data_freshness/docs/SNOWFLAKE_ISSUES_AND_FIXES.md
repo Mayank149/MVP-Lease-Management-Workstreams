@@ -42,21 +42,26 @@ GRANT EXECUTE TASK ON ACCOUNT TO ROLE ROLE_WS3_DATA;
 
 ---
 
-## 3. Data Metric Functions (DMFs) Privileges & Enterprise Edition Requirement
+## 3. Data Metric Functions (DMFs): `FRESHNESS$V1` Type Rule, Privileges & Enterprise Edition
 **Symptom:** Running `07_dmf_and_freshness_monitoring.sql` fails with one of:
+- `Function 'FRESHNESS$V1' does not exist or not authorized` (even when `DATA_METRIC_USER` is granted!)
 - `Insufficient privileges to operate on account` (`EXECUTE DATA METRIC FUNCTION`)
 - `Unknown database role DATA_METRIC_USER` / `DATA_QUALITY_MONITORING_VIEWER`
 - `Unsupported feature 'DATA_METRIC_FUNCTION'` or `Enterprise Edition required`
 
-**What to do:**
-1. **Privilege gap (Enterprise Edition):** Run `00_ws3_prereq_grants_by_admin.sql` as `ACCOUNTADMIN`:
+**Why & What to do:**
+1. **`FRESHNESS$V1` on `TIMESTAMP_NTZ` columns:** Snowflake's built-in `SNOWFLAKE.CORE.FRESHNESS` only supports `DATE`, `TIMESTAMP_LTZ`, or `TIMESTAMP_TZ` (not `TIMESTAMP_NTZ`), or no-argument DML freshness `ON ()`. `07_dmf_and_freshness_monitoring.sql` handles this by using:
+   - `SNOWFLAKE.CORE.FRESHNESS ON ()` on `RAW.SENSOR_READING` and `RAW.DESK_LOGON`,
+   - `CURATED.DMF_FRESHNESS_NTZ_SECONDS` directly on `TIMESTAMP_NTZ` columns, and
+   - `V_OCCUPANCY_EVENTS_TZ` / `V_OCCUPANCY_HOURLY_TZ` (`TIMESTAMP_TZ`) for built-in `SNOWFLAKE.CORE.FRESHNESS`.
+2. **Privilege gap (Enterprise Edition):** Note `DATA_QUALITY_MONITORING_VIEWER` is an **`APPLICATION ROLE`**, not a `DATABASE ROLE`. Run `00_ws3_prereq_grants_by_admin.sql` as `ACCOUNTADMIN`:
    ```sql
    USE ROLE ACCOUNTADMIN;
    GRANT EXECUTE DATA METRIC FUNCTION ON ACCOUNT TO ROLE ROLE_WS3_DATA;
    GRANT DATABASE ROLE SNOWFLAKE.DATA_METRIC_USER TO ROLE ROLE_WS3_DATA;
-   GRANT DATABASE ROLE SNOWFLAKE.DATA_QUALITY_MONITORING_VIEWER TO ROLE ROLE_WS3_DATA;
+   GRANT APPLICATION ROLE SNOWFLAKE.DATA_QUALITY_MONITORING_VIEWER TO ROLE ROLE_WS3_DATA;
    ```
-2. **If your account is Standard Edition:**
+3. **If your account is Standard Edition:**
    - System/scheduled DMFs (`ADD DATA METRIC FUNCTION` / `DATA_METRIC_SCHEDULE`) require **Snowflake Enterprise Edition**.
    - **Built-in fallback included:** `07_dmf_and_freshness_monitoring.sql` places `CURATED.V_DATA_FRESHNESS_SUMMARY` and `CURATED.V_DATA_QUALITY_AUDIT` **before** the `ADD DATA METRIC FUNCTION` statements, so real-time freshness and data-quality checks still work on Standard Edition! You can simply skip Section B/C of `07_dmf_and_freshness_monitoring.sql` on Standard Edition.
 
