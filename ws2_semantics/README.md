@@ -40,6 +40,17 @@ Executed under `ROLE_WS2_SEMANTICS` using `WH_WORKPLACE_APP_XS`:
 
 ---
 
+## What Each SQL File Does (Simple Guide)
+
+- **`01_reference_tables.sql`:** Creates the master lookup tables (`BUILDINGS`, `FLOORS`, `SPACE_MASTER`, `LOCATION_CROSSWALK`) and a view (`V_UNMAPPED_SOURCE_CODES`) that flags any unknown building/floor codes coming from WS3.
+- **`02_seed_reference_and_resolved_views.sql`:** Fills in the canonical buildings, floors, and all 18 source-code mappings, syncs desk capacity from WS3, and creates clean resolved views (including `V_WORKPLACE_FLOOR_SUMMARY` to prevent rent double-counting).
+- **`03_semantic_view_utilisation.sql`:** Creates `SV_UTILISATION` so AI and BI tools know the exact approved formula for floor utilisation percentage and bookable desk hours.
+- **`04_semantic_view_leasing.sql`:** Creates `SV_LEASING` so AI and BI tools can query current leases, monthly/annual rent, and rent/stage history consistently.
+- **`05_semantic_view_workplace.sql`:** Creates `SV_WORKPLACE`, combining occupancy utilisation and lease rent at the floor level without fan-out errors.
+- **`90_test_and_verify_ws2.sql`:** Runs verification queries confirming zero unmapped location codes and validating all three Semantic Views.
+
+---
+
 ## Live Verification Summary (`90_test_and_verify_ws2.sql`)
 - `V_UNMAPPED_SOURCE_CODES` = `0` (`3` buildings, `4` floors, `4` `SPACE_MASTER` rows).
 - Verified `SV_WORKPLACE` output on sample dataset:

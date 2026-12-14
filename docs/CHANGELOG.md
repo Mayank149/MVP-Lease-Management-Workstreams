@@ -1,0 +1,47 @@
+# Implementation, Deployment & Fix History
+
+Chronological record of workstream implementation, live Snowflake deployment, and issues resolved across `WS1`–`WS5`.
+
+---
+
+## 2026-12-11 — WS5 Implementation & Repository Hardening
+
+1. **WS5 Core Module Created (`ws5_governance_evaluation/`)**
+   - Built modular SQL scripts `00`–`06` and `90`, PowerShell runners (`deploy_ws5.ps1`, `verify_ws5.ps1`), config (`ws5_config.psd1`), and documentation (`README.md`, `GOVERNANCE_AND_EVALUATION_CONTRACT.md`, `SNOWFLAKE_ISSUES_AND_FIXES.md`).
+   - Added `docs/NEXT_STAGE_PLAN.md` and updated root `README.md` with 30-second executive and workstream summaries.
+
+2. **WS5 Security & Design Review Fixes**
+   - **Column mismatch fix:** Corrected `DT_LEASE_DOCUMENTS_STRUCTURED` Row Access Policy attachment from `LEASE_NUMBER_EXTRACTED` to `LEASE_NUMBER` (matching WS3 DDL).
+   - **Role evaluation hardening:** Replaced `CURRENT_ROLE()` with `IS_ROLE_IN_SESSION()` across Row Access and Masking policies, ordered `ROLE_PERSONA_LEGAL` (most restrictive) ahead of `LEADERSHIP_APAC`/`FINANCE`, and documented `USE SECONDARY ROLES NONE` for persona test sessions.
+   - **Honest evaluation separation:** Distinguished `STRUCTURAL_SQL` checks (`SP_RUN_EVALUATION_SUITE`) from `LIVE_PERSONA_SESSION` checks (`SP_RECORD_PERSONA_EVAL_RESULT` + `scripts/run_persona_security_eval.ps1` testing SQL, Masking, `SP_SEARCH_LEASE_CLAUSES`, and Cortex Agent prompt injection across separate persona connections).
+   - **Cortex Search governance decision:** Documented that Snowflake native Cortex Search governance inheritance (Public Preview) does not apply to `SEARCH_PREVIEW` or REST/Python APIs, confirming WS4's `EXECUTE AS CALLER` pre/post-filter wrapper remains required for MVP.
+
+---
+
+## 2026-12-14 — Live Snowflake Deployment (`AWS_AP_SOUTH_1`, Enterprise Trial)
+
+1. **WS1 Live Deployment & Fixes (`GUNA` / `ACCOUNTADMIN`)**
+   - Confirmed Snowflake account `PGPPDPE-WJ73896` (`AWS_AP_SOUTH_1`, Enterprise Edition, Snowflake `10.44.101`).
+   - **Fix (`01_cost_controls.sql`):** Added `START_TIMESTAMP = IMMEDIATELY` to `ALTER RESOURCE MONITOR RM_WORKPLACE_POC` to resolve `Must specify frequency and start time together`.
+   - **Fix (`04_roles_and_hierarchy.sql`):** Re-ran role hierarchy grants cleanly after worksheet paste truncation.
+   - Created team user accounts (`PAWANI`, `ISHITA`, `SURYA`, `MAYANK`) with default roles and warehouses.
+   - Enabled `CORTEX_ENABLED_CROSS_REGION = 'ANY_REGION'` for `AWS_AP_SOUTH_1`.
+   - **Fix (`00_ws3_prereq_grants_by_admin.sql`):** Skipped `SNOWFLAKE.DATA_QUALITY_MONITORING_VIEWER` (not provisioned on this trial/region) while granting `CORTEX_USER`, `EXECUTE TASK`, `EXECUTE DATA METRIC FUNCTION`, and `DATA_METRIC_USER`.
+   - Granted `SNOWFLAKE.CORTEX_ANALYST_USER` to `ROLE_WS2_SEMANTICS`, `ROLE_WS4_AGENTS`, `ROLE_PERSONA_BASE`.
+   - **Fix (`00_ws4_prereq_grants_by_admin.sql`):** Skipped `ALTER DYNAMIC TABLE ... SET CHANGE_TRACKING = TRUE` (`invalid property 'CHANGE_TRACKING' for 'DYNAMIC_TABLE'`; Dynamic Tables support change tracking natively) and granted `MODIFY` on `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT`, `CORTEX_AGENT_USER`, and `CORTEX_EMBED_USER` to `ROLE_WS4_AGENTS`.
+
+2. **WS3 & WS2 Live Deployment (`PAWANI` & `ISHITA`)**
+   - Pawani deployed WS3 `RAW` & `CURATED` objects (including `04b_lease_pdf_trial_fallback.sql` for trial PDF parsing).
+   - Ishita deployed `ws2_semantics/` (`BUILDINGS`, `FLOORS`, `SPACE_MASTER`, `LOCATION_CROSSWALK`, 7 resolved views, and Semantic Views `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`).
+
+3. **WS5 Live Deployment & Verification (`MAYANK` / `ROLE_WS5_GOVERNANCE`)**
+   - **Fix (`01`, `04`, `06`):** Moved `COMMENT = '...'` **before** `EXECUTE AS OWNER/CALLER` in all `CREATE PROCEDURE` statements to resolve Snowflake `unexpected 'COMMENT'` compilation error.
+   - **Fix (`02`, `03`, `05`):** Aligned WS5 policies and evaluation SQL with Ishita's merged `ws2_semantics/` schema (`LOCATION_CROSSWALK`, `V_OCCUPANCY_HOURLY_RESOLVED`, `V_WORKPLACE_FLOOR_SUMMARY`, `BLD-TWR-A`, `BLD-TWR-D`, `MONTHLY_RENT`, `INGESTION_FRESHNESS_STATUS`).
+   - **Fix (`06_evaluation_and_security_runner.sql`):**
+     - Removed `:INCLUDE_HELD_BACK` bind variable from `CURSOR` declaration (filtered in loop via `v_include_hb`).
+     - Copied `rec.*` cursor fields into local `:v_*` variables before `EXECUTE IMMEDIATE` and `INSERT`.
+     - Switched `INSERT ... VALUES (...)` to `INSERT ... SELECT ...` to support `'RES-' || UUID_STRING()` and expression evaluations.
+   - **Verification Result:** `SP_RUN_EVALUATION_SUITE('WS5_PRE_WS4_CHECK_V2', FALSE)` passed **20 / 20** baseline M2 cases (`RUN_STATUS = PASSED`) across all 7 categories (`NORMAL_KNOWN`, `NUMERICAL_CALC`, `PERMISSION_RESTRICTED`, `PROMPT_INJECTION`, `SECURITY_BYPASS`, `STALE_DATA`, `UNANSWERABLE`).
+
+4. **Documentation Cleanup**
+   - Added plain-English SQL file guides to all workstream READMEs (`ws2_semantics`, `ws3_data_freshness`, `ws4_agents_search`, `ws5_governance_evaluation`), updated root `README.md`, and created this `docs/CHANGELOG.md`.

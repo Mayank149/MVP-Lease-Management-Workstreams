@@ -44,6 +44,21 @@ Implements the **Data and Freshness** workstream of the Snowflake Context Layer 
 
 ---
 
+## What Each SQL File Does (Simple Guide)
+
+- **`00_ws3_prereq_grants_by_admin.sql`:** One-time `ACCOUNTADMIN` grants allowing `ROLE_WS3_DATA` to run Cortex `AI_PARSE_DOCUMENT`, automated tasks, and Data Metric Functions.
+- **`01_raw_stages_and_file_formats.sql`:** Creates the internal Snowflake landing folders (`@STG_WS3_CSV_FILES` and `@STG_WS3_LEASE_DOCS`) and CSV format rules.
+- **`02_raw_tables.sql`:** Creates the 7 raw landing tables (`SENSOR_READING`, `DESK_LOGON`, `DESK_INVENTORY`, `SPACE_MASTER`, `LEASE_RECORDS`, `LEASE_DOCUMENT_MANIFEST`, `LEASE_DOCUMENTS_PARSED`).
+- **`03_load_raw_sample_data.sql`:** Loads the uploaded CSV files from `@STG_WS3_CSV_FILES` into the `RAW` tables without altering raw values.
+- **`04_lease_pdf_ai_parse.sql` / `04b_lease_pdf_trial_fallback.sql`:** Extracts text and layout from lease PDFs using `AI_PARSE_DOCUMENT` (with `04b` as a trial fallback when AI features are restricted without a payment method).
+- **`05_curated_dynamic_tables.sql`:** Cleans, deduplicates, and standardizes raw data into 8 live Dynamic Tables (removing `PERSON_REF` from `CURATED` and splitting lease PDFs into searchable chunks).
+- **`06_streams_and_tasks_history.sql`:** Tracks historical changes in lease rent, lease stage, and space capacity (SCD Type 2) and sets up the controlled occupancy event simulator.
+- **`07_dmf_and_freshness_monitoring.sql`:** Creates real-time freshness and data-quality views (`V_DATA_FRESHNESS_SUMMARY`, `V_DATA_QUALITY_AUDIT`) plus automated Data Metric Functions.
+- **`08_reference_integration_hooks.sql`:** Exposes unreconciled source location codes (`V_SOURCE_LOCATION_IDENTIFIERS`) for WS2 and provides the canonical join template.
+- **`90_test_and_verify_ws3.sql`:** Verifies row counts, duplicate removal, privacy (`PERSON_REF` exclusion), and freshness.
+
+---
+
 ## Documentation & Helpers
 
 - [`docs/SOURCE_DATA_INVENTORY.md`](docs/SOURCE_DATA_INVENTORY.md) — Sample CSV & PDF inventory and edge cases

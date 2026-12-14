@@ -34,18 +34,17 @@ Deploy in strict dependency order so cross-workstream objects and grants resolve
 - **Stage Upload:** Upload files from `sample_data/extracted/` into `@STG_WS3_CSV_FILES` and `@STG_WS3_LEASE_DOCS` before running `03_load_raw_sample_data.sql`.
 - **Gate:** Run `ws3_data_freshness/sql/90_test_and_verify_ws3.sql` and confirm `RAW`, `CURATED` dynamic tables, SCD2 history, `AI_PARSE_DOCUMENT` chunks, and `V_DATA_FRESHNESS_SUMMARY` populate cleanly.
 
-### Step 2.3: WS2 Semantics & Reference (`ws2_semantics_reference/`)
-- **Role:** `ROLE_WS2_SEMANTICS` (`00`–`07`)
-- **Cross-Workstream Hook:** After `02_reference_seed_and_crosswalk_rules.sql`, optionally enable `CURATED.V_OCCUPANCY_HOURLY_CANONICAL` in `ws3_data_freshness/sql/08_reference_integration_hooks.sql`.
-- **Gate:** Run `ws2_semantics_reference/sql/90_test_and_verify_ws2.sql` and confirm `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`, `METRIC_DEFINITIONS`, and `VERIFIED_TEST_QUESTIONS` pass with zero unmapped source codes.
+### Step 2.3: WS2 Semantics and Reference (`ws2_semantics/`) — Completed
+- **Role:** `ROLE_WS2_SEMANTICS` (`01`–`05`)
+- **Gate:** `ws2_semantics/sql/90_test_and_verify_ws2.sql` confirmed `SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`, `LOCATION_CROSSWALK`, and `V_WORKPLACE_FLOOR_SUMMARY` with zero unmapped source codes.
 
 ### Step 2.4: WS4 Agents & Search (`ws4_agents_search/`)
 - **Role:** `ACCOUNTADMIN` (step `00` once), then `ROLE_WS4_AGENTS` (`01`–`07`)
 - **Important:** Include `05_attach_ws2_semantic_views.sql` so `WORKPLACE_CONTEXT_AGENT` attaches `UtilisationAnalyst`, `LeasingAnalyst`, and `WorkplaceAnalyst`.
 - **Gate:** Run `ws4_agents_search/sql/90_test_and_verify_ws4.sql` and verify Cortex Search, freshness tool, multi-turn threads, trace capture, and `AI.V_WS5_EVALUATION_EVIDENCE`.
 
-### Step 2.5: WS5 Governance & Evaluation (`ws5_governance_evaluation/`)
-- **Role:** `ROLE_WS5_GOVERNANCE` (`00`–`06`)
+### Step 2.5: WS5 Governance & Evaluation (`ws5_governance_evaluation/`) — Core Deployed (20/20 Structural Eval Passed)
+- **Role:** `ROLE_WS5_GOVERNANCE` (`00`–`06` deployed; `90` + live persona harness pending WS4)
 - **Identity Binding:** Bind actual Snowflake `CURRENT_USER()` identities into `USER_REGION` and `LEGAL_ASSIGNMENT`:
   ```sql
   USE ROLE ROLE_WS5_GOVERNANCE;

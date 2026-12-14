@@ -36,6 +36,19 @@ Implements **WS5: Governance and Evaluation** of the Snowflake Context Layer MVP
 | 6 | [`sql/06_evaluation_and_security_runner.sql`](sql/06_evaluation_and_security_runner.sql) | `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, summary views | `ROLE_WS5_GOVERNANCE` |
 | 90 | [`sql/90_test_and_verify_ws5.sql`](sql/90_test_and_verify_ws5.sql) | Non-destructive M2/M4 verification & gate checks | `ROLE_WS5_GOVERNANCE` |
 
+---
+
+## What Each SQL File Does (Simple Guide)
+
+- **`00_ws5_prereq_checks_and_grants.sql`:** Checks your active role, normalized username (`UPPER(TRIM(CURRENT_USER()))`), governance privileges, and confirms WS1–WS3 tables are visible.
+- **`01_entitlement_tables_and_matrix.sql`:** Creates the persona access rules (`ROLE_PERMISSION_MATRIX`), regional/lease entitlement tables (`USER_REGION`, `LEGAL_ASSIGNMENT`), a helper to register real usernames (`SP_REGISTER_DEMO_USER_ENTITLEMENT`), and a self-service view (`V_MY_EFFECTIVE_ENTITLEMENTS`).
+- **`02_classification_tags_and_masking.sql`:** Creates sensitivity tags, catalogs sensitive fields in `DATA_CLASSIFICATION`, and hides rent (`NULL`) from Legal and `PERSON_REF` (`*** REDACTED_PII ***`) from non-admin/ETL roles.
+- **`03_row_access_policies.sql`:** Attaches invisible row filters ("Row Access Policies") to `REFERENCE.BUILDINGS` and `CURATED` occupancy, lease, and document chunk tables so users only see their permitted region or assigned leases.
+- **`04_audit_logging_and_feedback.sql`:** Creates `ANSWER_LOG`, `FEEDBACK_LOG`, 90-day retention rules (`RETENTION_POLICY_CONFIG`), and procedures to sync agent traces and `query_id`s from WS4.
+- **`05_evaluation_suite_and_cases.sql`:** Creates the evaluation tables and loads 24 repeatable test cases (20 baseline + 4 held-back) covering accuracy, math, permissions, freshness, refusals, and prompt injection.
+- **`06_evaluation_and_security_runner.sql`:** Creates the grading engine (`SP_RUN_EVALUATION_SUITE`), live persona result recorder (`SP_RECORD_PERSONA_EVAL_RESULT`), structural security gate (`SP_RUN_SECURITY_BYPASS_TESTS`), and summary views.
+- **`90_test_and_verify_ws5.sql`:** Runs the full WS5 verification after WS4 is deployed, including syncing WS4 audit evidence into `GOVERNANCE.ANSWER_LOG`.
+
 ### Quick Local Validation (PowerShell)
 ```powershell
 .\ws5_governance_evaluation\scripts\deploy_ws5.ps1 -DryRun

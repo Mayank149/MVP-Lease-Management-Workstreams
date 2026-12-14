@@ -39,6 +39,20 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 
 ---
 
+## What Each SQL File Does (Simple Guide)
+
+- **`00_ws4_prereq_grants_by_admin.sql`:** One-time `ACCOUNTADMIN` grants allowing `ROLE_WS4_AGENTS` to register agents in `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` and use Cortex Agent/Embed roles.
+- **`01_cortex_search_lease_chunks.sql`:** Creates the semantic + keyword search index (`AI.LEASE_CHUNKS_SEARCH`) over WS3's lease PDF chunks.
+- **`02_custom_tools_freshness_and_search.sql`:** Creates three caller-governed (`EXECUTE AS CALLER`) tools: live freshness check (`SP_GET_DATA_FRESHNESS`), permission-filtered lease search (`SP_SEARCH_LEASE_CLAUSES`), and honest out-of-scope refusal (`SP_LIST_SUPPORTED_CAPABILITIES`).
+- **`03_threads_traces_and_feedback.sql`:** Creates conversation thread history, interaction trace logging (`query_id`, tools, freshness), and user feedback tables and procedures.
+- **`04_cortex_agent_baseline.sql`:** Deploys `AI.WORKPLACE_CONTEXT_AGENT` with the search, freshness, and capability tools.
+- **`05_attach_ws2_semantic_views.sql`:** Connects WS2's `SV_UTILISATION`, `SV_LEASING`, and `SV_WORKPLACE` semantic views as Cortex Analyst tools on the agent.
+- **`06_register_snowflake_intelligence.sql`:** Registers `WORKPLACE_CONTEXT_AGENT` into Snowflake Intelligence so end users can chat with it in Snowsight.
+- **`07_ws5_governance_hooks.sql`:** Exposes `AI.V_WS5_EVALUATION_EVIDENCE` so WS5 can audit every answer and feedback entry.
+- **`90_test_and_verify_ws4.sql`:** Tests search, freshness, multi-turn threads, refusals, and feedback end-to-end.
+
+---
+
 ## Documentation & Helpers
 
 - [`docs/AGENT_TOOLS_AND_CONTRACTS.md`](docs/AGENT_TOOLS_AND_CONTRACTS.md) — Tool specifications, execution rights, and WS2/WS5 integration contracts
