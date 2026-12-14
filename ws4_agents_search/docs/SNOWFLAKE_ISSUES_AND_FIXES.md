@@ -98,4 +98,30 @@ This guide lists every Snowflake prerequisite, privilege gap, Cortex limitation,
 **Why:** Persona roles are assigned to specific demo users in WS1's `sql/04b_user_role_assignments.sql` (and rolled up to `ROLE_WS1_PLATFORM_ADMIN`, not `ROLE_WS4_AGENTS`).
 
 **What to do:**
-- Ensure your Snowflake username is mapped to the Persona roles in `sql/04b_user_role_assignments.sql` (or test Persona queries via `ROLE_WS1_PLATFORM_ADMIN` / dedicated demo user accounts).
+- Ensure your Snowflake username is mapped to the Persona roles in `sql/04b_user_role_assignments.sql` (or test Persona queries via `ROLE_WS1_PLATFORM_ADMIN` / dedicated demo user accounts). Note that selecting a Persona role in `web_trial_agent.py` or `90_test_and_verify_ws4.sql` requires the signed-in `SNOWFLAKE_USER` to hold that role (otherwise Snowflake rejects `USE ROLE ROLE_PERSONA_*` with `Requested role ... is not assigned to the executing user`).
+
+---
+
+## 9. Non-Billable 30-Day Trial Account Blocks Cortex Embeddings & LLM Inference
+**Observed Symptoms:**
+- `01_cortex_search_lease_chunks.sql` fails with `AI function EMBED_TEXT_768 is not available for trial accounts.`
+- `AI_EMBED('snowflake-arctic-embed-l-v2.0', ...)` fails with `AI function _AI_EMBED_WITH_PROMPT_1024 is not available for trial accounts.`
+- `SNOWFLAKE.CORTEX.COMPLETE(...)` fails with `New accounts are blocked from using legacy SNOWFLAKE.CORTEX functions.`
+- `AI_COMPLETE(...)` fails with `AI function _COMPLETE_WITH_PROMPT_HISTORY_LLM is not available for trial accounts.`
+- `SNOWFLAKE.CORTEX.DATA_AGENT_RUN(...)` returns `{"code": "399504", "message": "Access denied for trial accounts."}` inside `AGENT_RAW_RESPONSE`.
+
+**Implemented Fixes (No Billing Card Required):**
+1. **In-Snowflake Search (`01` + `02`):**
+   - `01_cortex_search_lease_chunks.sql` creates `WORKPLACE_DEV.AI.V_LEASE_CHUNKS_SEARCHABLE` and Python 3.11 UDF `WORKPLACE_DEV.AI.FN_SCORE_LEASE_CHUNK` (BM25 TF saturation, stemming, section boosts, commercial-lease synonyms) and wraps `CREATE CORTEX SEARCH SERVICE` in `EXECUTE IMMEDIATE` + `EXCEPTION WHEN OTHER` so it skips cleanly on trial.
+   - `02_custom_tools_freshness_and_search.sql` (`SP_SEARCH_LEASE_CLAUSES`) automatically uses `FN_SCORE_LEASE_CHUNK` (`search_mode: "TRIAL_BM25_SYNONYM"`) when `LEASE_CHUNKS_SEARCH` is absent, enforcing WS5 Row Access Policies under `EXECUTE AS CALLER`.
+2. **Trace Error Handling (`03`):**
+   - `SP_RUN_AGENT_WITH_TRACE` detects `code` / `error_code` / empty `content` from `DATA_AGENT_RUN` and records `ANSWER_STATUS = 'ERROR'` with `raw_resp:message`.
+3. **Local Web Chat UI & CLI Bridge (`scripts/web_trial_agent.py` & `scripts/local_trial_agent.py`):**
+   - Runs `google-genai` (`gemini-3.5-flash-lite` default; `gemini-2.5-flash` returns `404 NOT_FOUND` for new keys) locally while executing `SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, read-only SQL against `SEMANTIC` / `CURATED`, thread/trace logging, and feedback inside Snowflake under the caller's role.
+
+---
+
+## 10. Snowflake SQL Scripting Syntax Rules (Already Fixed in `02`, `03`, `05`)
+- **Procedure clause order (`02`, `03`):** `COMMENT = '...'` must come **before** `EXECUTE AS CALLER` / `EXECUTE AS OWNER` (otherwise Snowflake raises `unexpected 'COMMENT'`).
+- **`INSERT` with `VARIANT` / expressions (`03`):** `INSERT INTO ... VALUES (...)` rejects `VARIANT` binds and expressions like `UPPER(COALESCE(...))` (`Invalid expression ... in VALUES clause`). Use `INSERT INTO ... SELECT ...` instead.
+- **Anonymous blocks in Snowsight (`05`):** Wrap `DECLARE ... BEGIN ... END;` inside `EXECUTE IMMEDIATE $$ ... $$;`, and construct nested `$$` delimiters dynamically (`CHR(36) || CHR(36)`) so Snowsight's dollar-quote parser does not terminate early.

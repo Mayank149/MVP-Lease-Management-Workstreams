@@ -6,10 +6,11 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 
 ## Architecture Overview
 
-1. **Cortex Search Service (`01_cortex_search_lease_chunks.sql`)**:
-   - `WORKPLACE_DEV.AI.LEASE_CHUNKS_SEARCH` over WS3's `CURATED.DT_LEASE_CHUNKS` (`ON CHUNK_TEXT`, filterable by `LEASE_NUMBER`, `IS_LATEST_VERSION`, `BUILDING_EXTRACTED`, `FLOOR_EXTRACTED`, `CHUNK_SECTION`).
+1. **Lease Search Service + Trial-Native BM25/Synonym Layer (`01_cortex_search_lease_chunks.sql`)**:
+   - Creates live zero-lag view `WORKPLACE_DEV.AI.V_LEASE_CHUNKS_SEARCHABLE` over WS3's `CURATED.DT_LEASE_CHUNKS` and Python 3.11 UDF `WORKPLACE_DEV.AI.FN_SCORE_LEASE_CHUNK` (BM25 term-frequency saturation, suffix stemming, section/metadata boosts, and commercial-lease synonym expansion such as *CPI escalation* → `RENT_REVIEW`).
+   - Attempts guarded creation of `WORKPLACE_DEV.AI.LEASE_CHUNKS_SEARCH` (`ON CHUNK_TEXT`, filterable by `LEASE_NUMBER`, `IS_LATEST_VERSION`, `BUILDING_EXTRACTED`, `FLOOR_EXTRACTED`, `CHUNK_SECTION`), skipping cleanly on non-billable trial accounts where `EMBED_TEXT_768` is restricted.
 2. **Caller-Governed Custom Tools (`02_custom_tools_freshness_and_search.sql`)**:
-   - `WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`): Wraps `SEARCH_PREVIEW` with pre- and post-filtering against `CURATED.DT_LEASE_CHUNKS` under the caller's identity so WS5 Row Access Policies are enforced on document retrieval as well as SQL.
+   - `WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`): Uses `LEASE_CHUNKS_SEARCH` (`CORTEX_SEARCH`) when present, or automatically falls back to `AI.FN_SCORE_LEASE_CHUNK` (`TRIAL_BM25_SYNONYM`) directly over `CURATED.DT_LEASE_CHUNKS` under the caller's identity so WS5 Row Access Policies are enforced on document retrieval as well as SQL.
    - `WORKPLACE_DEV.AI.SP_GET_DATA_FRESHNESS` (`EXECUTE AS CALLER`): Exposes real-time business and ingestion timestamps from WS3 `CURATED.V_DATA_FRESHNESS_SUMMARY`.
    - `WORKPLACE_DEV.AI.SP_LIST_SUPPORTED_CAPABILITIES` (`EXECUTE AS CALLER`): Inspects live WS2 Semantic Views and tools so unsupported questions are refused honestly.
 3. **Conversation Threads, Traces & Feedback (`03_threads_traces_and_feedback.sql`)**:
@@ -28,7 +29,7 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 | Order | Script | Purpose | Required Role |
 | :---: | :--- | :--- | :--- |
 | 0 | [`sql/00_ws4_prereq_grants_by_admin.sql`](sql/00_ws4_prereq_grants_by_admin.sql) | One-time admin grants (`MODIFY` on Snowflake Intelligence + `CHANGE_TRACKING` on `DT_LEASE_CHUNKS`) | `ACCOUNTADMIN` |
-| 1 | [`sql/01_cortex_search_lease_chunks.sql`](sql/01_cortex_search_lease_chunks.sql) | Creates `AI.LEASE_CHUNKS_SEARCH` over `CURATED.DT_LEASE_CHUNKS` | `ROLE_WS4_AGENTS` |
+| 1 | [`sql/01_cortex_search_lease_chunks.sql`](sql/01_cortex_search_lease_chunks.sql) | Creates `AI.V_LEASE_CHUNKS_SEARCHABLE`, `AI.FN_SCORE_LEASE_CHUNK`, and guarded `AI.LEASE_CHUNKS_SEARCH` | `ROLE_WS4_AGENTS` |
 | 2 | [`sql/02_custom_tools_freshness_and_search.sql`](sql/02_custom_tools_freshness_and_search.sql) | Creates `SP_GET_DATA_FRESHNESS`, `SP_SEARCH_LEASE_CLAUSES`, `SP_LIST_SUPPORTED_CAPABILITIES` | `ROLE_WS4_AGENTS` |
 | 3 | [`sql/03_threads_traces_and_feedback.sql`](sql/03_threads_traces_and_feedback.sql) | Creates thread, trace, `query_id`, and feedback tables, procs & WS5 views | `ROLE_WS4_AGENTS` |
 | 4 | [`sql/04_cortex_agent_baseline.sql`](sql/04_cortex_agent_baseline.sql) | Deploys baseline `AI.WORKPLACE_CONTEXT_AGENT` (runs before WS2) | `ROLE_WS4_AGENTS` |
@@ -42,8 +43,8 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 ## What Each SQL File Does (Simple Guide)
 
 - **`00_ws4_prereq_grants_by_admin.sql`:** One-time `ACCOUNTADMIN` grants allowing `ROLE_WS4_AGENTS` to register agents in `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` and use Cortex Agent/Embed roles.
-- **`01_cortex_search_lease_chunks.sql`:** Creates the semantic + keyword search index (`AI.LEASE_CHUNKS_SEARCH`) over WS3's lease PDF chunks.
-- **`02_custom_tools_freshness_and_search.sql`:** Creates three caller-governed (`EXECUTE AS CALLER`) tools: live freshness check (`SP_GET_DATA_FRESHNESS`), permission-filtered lease search (`SP_SEARCH_LEASE_CLAUSES`), and honest out-of-scope refusal (`SP_LIST_SUPPORTED_CAPABILITIES`).
+- **`01_cortex_search_lease_chunks.sql`:** Creates the live searchable view (`AI.V_LEASE_CHUNKS_SEARCHABLE`), in-Snowflake Python BM25 + lease-synonym scorer (`AI.FN_SCORE_LEASE_CHUNK`), and guarded Cortex Search index (`AI.LEASE_CHUNKS_SEARCH`) over WS3's lease PDF chunks.
+- **`02_custom_tools_freshness_and_search.sql`:** Creates three caller-governed (`EXECUTE AS CALLER`) tools: live freshness check (`SP_GET_DATA_FRESHNESS`), permission-filtered lease search (`SP_SEARCH_LEASE_CLAUSES`, supporting both Cortex Search and `TRIAL_BM25_SYNONYM`), and honest out-of-scope refusal (`SP_LIST_SUPPORTED_CAPABILITIES`).
 - **`03_threads_traces_and_feedback.sql`:** Creates conversation thread history, interaction trace logging (`query_id`, tools, freshness), and user feedback tables and procedures.
 - **`04_cortex_agent_baseline.sql`:** Deploys `AI.WORKPLACE_CONTEXT_AGENT` with the search, freshness, and capability tools.
 - **`05_attach_ws2_semantic_views.sql`:** Connects WS2's `SV_UTILISATION`, `SV_LEASING`, and `SV_WORKPLACE` semantic views as Cortex Analyst tools on the agent.
@@ -58,6 +59,17 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 - [`docs/AGENT_TOOLS_AND_CONTRACTS.md`](docs/AGENT_TOOLS_AND_CONTRACTS.md) — Tool specifications, execution rights, and WS2/WS5 integration contracts
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Snowflake troubleshooting & action guide
 - [`scripts/deploy_ws4.ps1`](scripts/deploy_ws4.ps1) & [`scripts/verify_ws4.ps1`](scripts/verify_ws4.ps1) — Dry-run & CLI runners
+- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) & [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local web chat UI (`http://127.0.0.1:8000`) & CLI bridge for non-billable Snowflake trials (runs Gemini `gemini-3.5-flash-lite` tool-calling locally while executing all Snowflake tools, governed SQL, threads, traces, and feedback inside `WORKPLACE_DEV.AI`)
+
+### Non-Billable Trial Web Chat UI (Optional Local Bridge)
+On unverified 30-day Snowflake trials where `EMBED_TEXT_768`, `AI_COMPLETE`, and `DATA_AGENT_RUN` (`code 399504`) are disabled:
+```powershell
+pip install -r .\ws4_agents_search\scripts\requirements_local_agent.txt
+copy .\ws4_agents_search\.env.example .\ws4_agents_search\.env
+# Fill in SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PASSWORD, GEMINI_API_KEY
+python .\ws4_agents_search\scripts\web_trial_agent.py
+```
+Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\local_trial_agent.py` for CLI mode).
 
 ### Quick Local Validation (PowerShell)
 ```powershell
