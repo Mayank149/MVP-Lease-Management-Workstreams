@@ -56,15 +56,18 @@ class FeedbackRequest(BaseModel):
     role: str | None = None
 
 
-def _get_gemini_client() -> tuple[genai.Client, str]:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
+def _get_llm_config() -> tuple[genai.Client | None, str, str, str]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if not api_key and not groq_key:
         raise HTTPException(
             status_code=500,
-            detail="GEMINI_API_KEY is not set in ws4_agents_search/.env or environment.",
+            detail="Set GEMINI_API_KEY and/or GROQ_API_KEY in ws4_agents_search/.env or environment.",
         )
-    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    return genai.Client(api_key=api_key), model
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    client = genai.Client(api_key=api_key) if api_key else None
+    return client, gemini_model, groq_key, groq_model
 
 
 @app.get("/health")
@@ -73,9 +76,11 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        "groq_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
         "default_role": os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS"),
         "snowflake_configured": bool(os.getenv("SNOWFLAKE_ACCOUNT") and os.getenv("SNOWFLAKE_USER")),
-        "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "gemini_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "groq_configured": bool(os.getenv("GROQ_API_KEY", "").strip()),
         "roles": list_role_statuses(),
         "audit_allowed_roles": sorted(AUDIT_ALLOWED_ROLES),
     }
@@ -84,11 +89,19 @@ def health() -> dict[str, Any]:
 @app.post("/api/ask")
 def ask_agent(req: AskRequest) -> dict[str, Any]:
     """Execute one agent turn against Snowflake and log to AI + GOVERNANCE.ANSWER_LOG."""
-    client, model = _get_gemini_client()
+    client, model, groq_key, groq_model = _get_llm_config()
     conn = None
     try:
         conn = connect_snowflake(req.role or None)
-        out = run_turn(conn, client, model, req.question.strip(), req.thread_id or None)
+        out = run_turn(
+            conn,
+            client,
+            model,
+            req.question.strip(),
+            req.thread_id or None,
+            groq_api_key=groq_key,
+            groq_model=groq_model,
+        )
         out["role"] = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
         return out
     except HTTPException:
@@ -975,6 +988,17 @@ _HTML_PAGE = """<!DOCTYPE html>
           qids.textContent = `SQL Queries: ${metaObj.sql_query_ids.length}`;
           qids.title = metaObj.sql_query_ids.join("\\n");
           badges.appendChild(qids);
+        }
+        if (metaObj.llm_provider) {
+          const llm = document.createElement("span");
+          llm.className = "badge " + (metaObj.fallback_used ? "warn" : "");
+          llm.textContent = metaObj.fallback_used
+            ? `Fallback: ${metaObj.llm_provider}/${metaObj.llm_model || ""}`
+            : `LLM: ${metaObj.llm_provider}/${metaObj.llm_model || ""}`;
+          if (metaObj.fallback_reason) {
+            llm.title = `Gemini fallback reason: ${metaObj.fallback_reason}`;
+          }
+          badges.appendChild(llm);
         }
         if (metaObj.latency_ms != null) {
           const lat = document.createElement("span");

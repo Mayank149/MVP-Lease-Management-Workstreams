@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from dotenv import load_dotenv
+import httpx
 
 try:
     import snowflake.connector as snowflake_connector
@@ -267,67 +268,108 @@ class SnowflakeAgentToolbox:
         }
 
 
+_GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+_DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+
+_TOOL_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "lease_clause_search",
+        "description": "Caller-governed BM25 + synonym search over synthetic lease PDF clauses enforcing Row Access Policies.",
+        "properties": {
+            "search_query": {"type": "string"},
+            "lease_number_filter": {"type": "string"},
+            "building_filter": {"type": "string"},
+            "latest_only": {"type": "boolean"},
+            "result_limit": {"type": "integer"},
+        },
+        "required": ["search_query"],
+    },
+    {
+        "name": "data_freshness_check",
+        "description": "Get actual latest business timestamps UTC and ingestion status from WS3 V_DATA_FRESHNESS_SUMMARY.",
+        "properties": {
+            "dataset_filter": {"type": "string"},
+        },
+        "required": [],
+    },
+    {
+        "name": "supported_capabilities_check",
+        "description": "List live semantic views and tools available to the current Snowflake role.",
+        "properties": {},
+        "required": [],
+    },
+    {
+        "name": "inspect_semantic_schema",
+        "description": "Inspect WORKPLACE_DEV.SEMANTIC views, DESCRIBE SEMANTIC VIEW details, and REFERENCE.METRIC_DEFINITIONS.",
+        "properties": {
+            "view_name": {
+                "type": "string",
+                "description": "Optional: SV_UTILISATION, SV_LEASING, or SV_WORKPLACE.",
+            },
+        },
+        "required": [],
+    },
+    {
+        "name": "run_governed_sql",
+        "description": "Execute a single read-only SELECT or WITH query against WORKPLACE_DEV.SEMANTIC.* or SEMANTIC_VIEW(...) under caller permissions.",
+        "properties": {
+            "sql_query": {"type": "string"},
+        },
+        "required": ["sql_query"],
+    },
+]
+
+_GEMINI_TYPE_MAP = {
+    "string": types.Type.STRING,
+    "boolean": types.Type.BOOLEAN,
+    "integer": types.Type.INTEGER,
+}
+
+
 def _build_gemini_tools() -> list[types.Tool]:
-    return [
-        types.Tool(
-            function_declarations=[
-                types.FunctionDeclaration(
-                    name="lease_clause_search",
-                    description="Caller-governed BM25 + synonym search over synthetic lease PDF clauses enforcing Row Access Policies.",
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "search_query": types.Schema(type=types.Type.STRING),
-                            "lease_number_filter": types.Schema(type=types.Type.STRING),
-                            "building_filter": types.Schema(type=types.Type.STRING),
-                            "latest_only": types.Schema(type=types.Type.BOOLEAN),
-                            "result_limit": types.Schema(type=types.Type.INTEGER),
-                        },
-                        required=["search_query"],
-                    ),
+    declarations = []
+    for spec in _TOOL_SPECS:
+        props = {
+            k: types.Schema(
+                type=_GEMINI_TYPE_MAP[v["type"]],
+                description=v.get("description"),
+            )
+            for k, v in spec["properties"].items()
+        }
+        declarations.append(
+            types.FunctionDeclaration(
+                name=spec["name"],
+                description=spec["description"],
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties=props,
+                    required=spec["required"] or None,
                 ),
-                types.FunctionDeclaration(
-                    name="data_freshness_check",
-                    description="Get actual latest business timestamps UTC and ingestion status from WS3 V_DATA_FRESHNESS_SUMMARY.",
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "dataset_filter": types.Schema(type=types.Type.STRING),
-                        },
-                    ),
-                ),
-                types.FunctionDeclaration(
-                    name="supported_capabilities_check",
-                    description="List live semantic views and tools available to the current Snowflake role.",
-                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
-                ),
-                types.FunctionDeclaration(
-                    name="inspect_semantic_schema",
-                    description="Inspect WORKPLACE_DEV.SEMANTIC views, DESCRIBE SEMANTIC VIEW details, and REFERENCE.METRIC_DEFINITIONS.",
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "view_name": types.Schema(
-                                type=types.Type.STRING,
-                                description="Optional: SV_UTILISATION, SV_LEASING, or SV_WORKPLACE.",
-                            ),
-                        },
-                    ),
-                ),
-                types.FunctionDeclaration(
-                    name="run_governed_sql",
-                    description="Execute a single read-only SELECT or WITH query against WORKPLACE_DEV.SEMANTIC.* or SEMANTIC_VIEW(...) under caller permissions.",
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties={
-                            "sql_query": types.Schema(type=types.Type.STRING),
-                        },
-                        required=["sql_query"],
-                    ),
-                ),
-            ]
+            )
         )
-    ]
+    return [types.Tool(function_declarations=declarations)]
+
+
+def _build_groq_tools() -> list[dict[str, Any]]:
+    tools = []
+    for spec in _TOOL_SPECS:
+        params: dict[str, Any] = {
+            "type": "object",
+            "properties": spec["properties"],
+        }
+        if spec["required"]:
+            params["required"] = spec["required"]
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": spec["name"],
+                    "description": spec["description"],
+                    "parameters": params,
+                },
+            }
+        )
+    return tools
 
 
 def _classify_answer_status(answer_text: str) -> str:
@@ -339,29 +381,7 @@ def _classify_answer_status(answer_text: str) -> str:
     return "ANSWERED"
 
 
-def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_id: str | None = None) -> dict[str, Any]:
-    """Run one multi-turn grounded question and log trace to WORKPLACE_DEV.AI."""
-    started = time.perf_counter()
-    toolbox = SnowflakeAgentToolbox(conn)
-
-    if not thread_id:
-        start_res = toolbox._call_json_proc(
-            "CALL WORKPLACE_DEV.AI.SP_START_AGENT_THREAD(%s, %s, CURRENT_ROLE())",
-            ("LOCAL_TRIAL_AGENT", "WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT"),
-        )
-        thread_id = start_res["thread_id"]
-
-    history = toolbox._call_json_proc(
-        "CALL WORKPLACE_DEV.AI.SP_GET_MY_THREAD_HISTORY(%s)",
-        (thread_id,),
-    )
-    contents: list[types.Content] = []
-    for turn in history if isinstance(history, list) else []:
-        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn["question"])]))
-        if turn.get("answer"):
-            contents.append(types.Content(role="model", parts=[types.Part.from_text(text=turn["answer"])]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
-
+def _dispatch_tool_call(toolbox: SnowflakeAgentToolbox, name: str, args: dict[str, Any]) -> Any:
     dispatch = {
         "lease_clause_search": toolbox.lease_clause_search,
         "data_freshness_check": toolbox.data_freshness_check,
@@ -369,6 +389,28 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
         "inspect_semantic_schema": toolbox.inspect_semantic_schema,
         "run_governed_sql": toolbox.run_governed_sql,
     }
+    fn = dispatch.get(name)
+    if not fn:
+        return {"error": f"Unknown tool {name}"}
+    try:
+        return fn(**args)
+    except Exception as exc:  # surface tool/SQL errors transparently to the model
+        return {"error": str(exc)}
+
+
+def _run_gemini_loop(
+    client: genai.Client,
+    model: str,
+    history: Any,
+    question: str,
+    toolbox: SnowflakeAgentToolbox,
+) -> str:
+    contents: list[types.Content] = []
+    for turn in history if isinstance(history, list) else []:
+        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn["question"])]))
+        if turn.get("answer"):
+            contents.append(types.Content(role="model", parts=[types.Part.from_text(text=turn["answer"])]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
 
     answer_text = ""
     for _ in range(8):
@@ -389,14 +431,13 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
             answer_text = resp.text or ""
             break
 
-        fn_parts: list[types.Part] = []
-        for fc in fn_calls:
-            fn = dispatch.get(fc.name)
-            try:
-                result = fn(**dict(fc.args or {})) if fn else {"error": f"Unknown tool {fc.name}"}
-            except Exception as exc:  # surface tool/SQL errors transparently to the model
-                result = {"error": str(exc)}
-            fn_parts.append(types.Part.from_function_response(name=fc.name, response={"result": result}))
+        fn_parts = [
+            types.Part.from_function_response(
+                name=fc.name,
+                response={"result": _dispatch_tool_call(toolbox, fc.name, dict(fc.args or {}))},
+            )
+            for fc in fn_calls
+        ]
         contents.append(types.Content(role="user", parts=fn_parts))
 
     if not answer_text.strip():
@@ -415,6 +456,160 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
             ),
         )
         answer_text = final_resp.text or ""
+    return answer_text
+
+
+def _post_groq_chat(api_key: str, payload: dict[str, Any]) -> dict[str, Any]:
+    resp = httpx.post(
+        _GROQ_CHAT_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=60.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Groq API error {resp.status_code}: {resp.text[:300]}")
+    return resp.json()
+
+
+def _run_groq_loop(
+    groq_api_key: str,
+    groq_model: str,
+    history: Any,
+    question: str,
+    toolbox: SnowflakeAgentToolbox,
+) -> str:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
+    for turn in history if isinstance(history, list) else []:
+        messages.append({"role": "user", "content": turn["question"]})
+        if turn.get("answer"):
+            messages.append({"role": "assistant", "content": turn["answer"]})
+    messages.append({"role": "user", "content": question})
+
+    groq_tools = _build_groq_tools()
+    answer_text = ""
+    for _ in range(8):
+        data = _post_groq_chat(
+            groq_api_key,
+            {
+                "model": groq_model,
+                "messages": messages,
+                "tools": groq_tools,
+                "tool_choice": "auto",
+                "temperature": 0.1,
+            },
+        )
+        msg = data["choices"][0]["message"]
+        tool_calls = msg.get("tool_calls") or []
+        if not tool_calls:
+            answer_text = msg.get("content") or ""
+            break
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": tool_calls,
+            }
+        )
+        for tc in tool_calls:
+            fn_info = tc.get("function") or {}
+            fn_name = fn_info.get("name", "")
+            raw_args = fn_info.get("arguments") or "{}"
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except Exception:
+                parsed_args = {}
+            result = _dispatch_tool_call(toolbox, fn_name, parsed_args)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.get("id", ""),
+                    "content": json.dumps(result, default=str),
+                }
+            )
+
+    if not answer_text.strip():
+        messages.append(
+            {
+                "role": "user",
+                "content": "Using only the tool outputs already gathered above, provide a clear, well-structured final answer.",
+            }
+        )
+        final_data = _post_groq_chat(
+            groq_api_key,
+            {
+                "model": groq_model,
+                "messages": messages,
+                "temperature": 0.1,
+            },
+        )
+        answer_text = (final_data["choices"][0]["message"].get("content") or "")
+    return answer_text
+
+
+def run_turn(
+    conn: Any,
+    client: genai.Client | None,
+    model: str,
+    question: str,
+    thread_id: str | None = None,
+    *,
+    groq_api_key: str | None = None,
+    groq_model: str | None = None,
+) -> dict[str, Any]:
+    """Run one multi-turn grounded question with automatic Groq fallback and log trace to WORKPLACE_DEV.AI."""
+    started = time.perf_counter()
+    toolbox = SnowflakeAgentToolbox(conn)
+
+    if not thread_id:
+        start_res = toolbox._call_json_proc(
+            "CALL WORKPLACE_DEV.AI.SP_START_AGENT_THREAD(%s, %s, CURRENT_ROLE())",
+            ("LOCAL_TRIAL_AGENT", "WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT"),
+        )
+        thread_id = start_res["thread_id"]
+
+    history = toolbox._call_json_proc(
+        "CALL WORKPLACE_DEV.AI.SP_GET_MY_THREAD_HISTORY(%s)",
+        (thread_id,),
+    )
+
+    eff_groq_key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
+    eff_groq_model = (groq_model or os.getenv("GROQ_MODEL", _DEFAULT_GROQ_MODEL)).strip() or _DEFAULT_GROQ_MODEL
+
+    answer_text = ""
+    llm_provider = "gemini"
+    llm_model = model
+    fallback_used = False
+    fallback_reason: str | None = None
+
+    if client is not None:
+        try:
+            answer_text = _run_gemini_loop(client, model, history, question, toolbox)
+            if not answer_text.strip():
+                raise RuntimeError("Gemini returned an empty response.")
+        except Exception as gemini_exc:
+            if not eff_groq_key:
+                raise
+            fallback_used = True
+            fallback_reason = str(gemini_exc)
+            llm_provider = "groq"
+            llm_model = eff_groq_model
+            toolbox = SnowflakeAgentToolbox(conn)
+            try:
+                answer_text = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
+            except Exception as groq_exc:
+                raise RuntimeError(
+                    f"Gemini failed ({gemini_exc}) and Groq fallback failed ({groq_exc})."
+                ) from groq_exc
+    elif eff_groq_key:
+        llm_provider = "groq"
+        llm_model = eff_groq_model
+        answer_text = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
+    else:
+        raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
     if toolbox.last_freshness is None:
         toolbox.data_freshness_check("ALL")
@@ -487,6 +682,10 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
         "trace_id": trace_id,
         "thread_id": thread_id,
         "answer_status": status,
+        "llm_provider": llm_provider,
+        "llm_model": llm_model,
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         "tools_invoked": sorted(set(toolbox.tools_invoked)),
         "semantic_views_used": sorted(toolbox.semantic_views_used),
         "freshness_status": freshness_summary,
@@ -505,12 +704,13 @@ def main() -> None:
     parser.add_argument("--thread-id", default=None, help="Existing thread_id for follow-up questions")
     args = parser.parse_args()
 
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Set GEMINI_API_KEY in your environment or .env file.")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    groq_api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if not api_key and not groq_api_key:
+        raise RuntimeError("Set GEMINI_API_KEY and/or GROQ_API_KEY in your environment or .env file.")
 
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key) if api_key else None
     conn = connect_snowflake(args.role)
 
     try:
