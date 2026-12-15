@@ -65,12 +65,64 @@ def _require_snowflake() -> Any:
     return snowflake_connector
 
 
+ROLE_DEFINITIONS: list[dict[str, str]] = [
+    {"role": "ROLE_WS1_PLATFORM_ADMIN", "env_suffix": "WS1", "label": "WS1 · Guna (Platform Admin)", "group": "Workstreams", "audit_access": "true"},
+    {"role": "ROLE_WS2_SEMANTICS", "env_suffix": "WS2", "label": "WS2 · Ishita (Semantics)", "group": "Workstreams", "audit_access": "false"},
+    {"role": "ROLE_WS3_DATA", "env_suffix": "WS3", "label": "WS3 · Pawani (Data & Freshness)", "group": "Workstreams", "audit_access": "false"},
+    {"role": "ROLE_WS4_AGENTS", "env_suffix": "WS4", "label": "WS4 · Surya (Agents & Search)", "group": "Workstreams", "audit_access": "false"},
+    {"role": "ROLE_WS5_GOVERNANCE", "env_suffix": "WS5", "label": "WS5 · Mayank (Governance)", "group": "Workstreams", "audit_access": "true"},
+    {"role": "ROLE_PERSONA_LEADERSHIP_APAC", "env_suffix": "LEADERSHIP_APAC", "label": "Persona · Leadership APAC", "group": "Personas", "audit_access": "false"},
+    {"role": "ROLE_PERSONA_LEGAL", "env_suffix": "LEGAL", "label": "Persona · Legal", "group": "Personas", "audit_access": "false"},
+    {"role": "ROLE_PERSONA_FINANCE", "env_suffix": "FINANCE", "label": "Persona · Finance", "group": "Personas", "audit_access": "false"},
+]
+_ROLE_BY_NAME: dict[str, dict[str, str]] = {r["role"]: r for r in ROLE_DEFINITIONS}
+
+
+def get_role_credentials(role_override: str | None = None) -> tuple[str, str, str]:
+    """Resolve (user, password, role) without ever mixing a role's username with another user's password."""
+    role = (role_override or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    default_role = os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS").strip()
+    meta = _ROLE_BY_NAME.get(role)
+    if meta:
+        suffix = meta["env_suffix"]
+        role_user = os.getenv(f"SNOWFLAKE_USER_{suffix}", "").strip()
+        role_pw = os.getenv(f"SNOWFLAKE_PASSWORD_{suffix}", "").strip()
+        if role_user and role_pw:
+            return role_user, role_pw, role
+        if role != default_role and not os.getenv("SNOWFLAKE_AUTHENTICATOR"):
+            raise ValueError(
+                f"Credentials for {role} are not set in ws4_agents_search/.env "
+                f"(fill in SNOWFLAKE_USER_{suffix} and SNOWFLAKE_PASSWORD_{suffix})."
+            )
+
+    user = os.environ["SNOWFLAKE_USER"]
+    password = os.getenv("SNOWFLAKE_PASSWORD", "")
+    return user, password, role
+
+
+def list_role_statuses() -> list[dict[str, Any]]:
+    """Return UI role metadata and whether dedicated credentials are set in .env."""
+    out: list[dict[str, Any]] = []
+    for r in ROLE_DEFINITIONS:
+        suffix = r["env_suffix"]
+        has_user = bool(os.getenv(f"SNOWFLAKE_USER_{suffix}", "").strip())
+        has_pw = bool(os.getenv(f"SNOWFLAKE_PASSWORD_{suffix}", "").strip())
+        out.append({
+            "role": r["role"],
+            "label": r["label"],
+            "group": r["group"],
+            "audit_access": r["audit_access"] == "true",
+            "dedicated_configured": has_user and has_pw,
+            "configured_user": os.getenv(f"SNOWFLAKE_USER_{suffix}", "").strip() or os.getenv("SNOWFLAKE_USER", ""),
+        })
+    return out
+
+
 def connect_snowflake(role_override: str | None = None) -> Any:
-    """Open a Snowflake connection using caller identity and designated role."""
+    """Open a Snowflake connection using role-specific .env credentials or default fallback."""
     sf = _require_snowflake()
     account = os.environ["SNOWFLAKE_ACCOUNT"]
-    user = os.environ["SNOWFLAKE_USER"]
-    role = role_override or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    user, password, role = get_role_credentials(role_override)
     warehouse = os.getenv("SNOWFLAKE_WAREHOUSE", "WH_WORKPLACE_APP_XS")
 
     kwargs: dict[str, Any] = {
@@ -84,8 +136,15 @@ def connect_snowflake(role_override: str | None = None) -> Any:
     if os.getenv("SNOWFLAKE_AUTHENTICATOR"):
         kwargs["authenticator"] = os.environ["SNOWFLAKE_AUTHENTICATOR"]
     else:
-        kwargs["password"] = os.environ["SNOWFLAKE_PASSWORD"]
-    return sf.connect(**kwargs)
+        kwargs["password"] = password
+    conn = sf.connect(**kwargs)
+    if role.startswith("ROLE_PERSONA_"):
+        try:
+            with conn.cursor() as cur:
+                cur.execute("USE SECONDARY ROLES NONE")
+        except Exception:
+            pass
+    return conn
 
 
 def _validate_readonly_sql(sql: str) -> str:
@@ -340,6 +399,23 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
             fn_parts.append(types.Part.from_function_response(name=fc.name, response={"result": result}))
         contents.append(types.Content(role="user", parts=fn_parts))
 
+    if not answer_text.strip():
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text="Using only the tool outputs already gathered above, provide a clear, well-structured final answer.")],
+            )
+        )
+        final_resp = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=_SYSTEM_INSTRUCTION,
+                temperature=0.1,
+            ),
+        )
+        answer_text = final_resp.text or ""
+
     if toolbox.last_freshness is None:
         toolbox.data_freshness_check("ALL")
 
@@ -370,12 +446,50 @@ def run_turn(conn: Any, client: genai.Client, model: str, question: str, thread_
         )
         log_row = cur.fetchone()
     log_obj = json.loads(log_row[0]) if log_row and isinstance(log_row[0], str) else (log_row[0] if log_row else {})
+    trace_id = log_obj.get("trace_id")
+
+    # Persist directly to WS5 GOVERNANCE.ANSWER_LOG so audit history survives across sessions
+    freshness_summary = None
+    if isinstance(toolbox.last_freshness, dict):
+        datasets = toolbox.last_freshness.get("datasets") or []
+        statuses = {d.get("ingestion_freshness_status") for d in datasets if isinstance(d, dict) and d.get("ingestion_freshness_status")}
+        freshness_summary = ", ".join(sorted(statuses)) if statuses else "CHECKED"
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CALL WORKPLACE_DEV.GOVERNANCE.SP_RECORD_ANSWER_LOG(
+                    %s, %s, NULL, CURRENT_USER(), CURRENT_ROLE(),
+                    'WORKPLACE_DEV.AI.LOCAL_TRIAL_AGENT',
+                    %s, %s, %s,
+                    PARSE_JSON(%s), PARSE_JSON(%s), PARSE_JSON(%s),
+                    'v1.0.0', %s, NULL, NULL, NULL, %s
+                )
+                """,
+                (
+                    trace_id,
+                    thread_id,
+                    question,
+                    answer_text,
+                    status,
+                    json.dumps(sorted(set(toolbox.tools_invoked))),
+                    json.dumps(toolbox.sql_query_ids),
+                    json.dumps(sorted(toolbox.semantic_views_used)),
+                    freshness_summary,
+                    elapsed_ms,
+                ),
+            )
+    except Exception:
+        pass
 
     return {
-        "trace_id": log_obj.get("trace_id"),
+        "trace_id": trace_id,
         "thread_id": thread_id,
         "answer_status": status,
         "tools_invoked": sorted(set(toolbox.tools_invoked)),
+        "semantic_views_used": sorted(toolbox.semantic_views_used),
+        "freshness_status": freshness_summary,
         "sql_query_ids": toolbox.sql_query_ids,
         "latency_ms": elapsed_ms,
         "answer": answer_text,
