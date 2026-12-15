@@ -651,12 +651,13 @@ def run_turn(
         freshness_summary = ", ".join(sorted(statuses)) if statuses else "CHECKED"
 
     try:
+        agent_tag = f"LOCAL_TRIAL_AGENT|{llm_provider}|{llm_model}"
         with conn.cursor() as cur:
             cur.execute(
                 """
                 CALL WORKPLACE_DEV.GOVERNANCE.SP_RECORD_ANSWER_LOG(
                     %s, %s, NULL, CURRENT_USER(), CURRENT_ROLE(),
-                    'WORKPLACE_DEV.AI.LOCAL_TRIAL_AGENT',
+                    %s,
                     %s, %s, %s,
                     PARSE_JSON(%s), PARSE_JSON(%s), PARSE_JSON(%s),
                     'v1.0.0', %s, NULL, NULL, NULL, %s
@@ -665,6 +666,7 @@ def run_turn(
                 (
                     trace_id,
                     thread_id,
+                    agent_tag,
                     question,
                     answer_text,
                     status,

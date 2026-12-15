@@ -113,9 +113,25 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
             conn.close()
 
 
+def _sync_governance_feedback_logs() -> None:
+    """Best-effort immediate sync from AI.V_WS5_EVALUATION_EVIDENCE into GOVERNANCE.ANSWER_LOG & FEEDBACK_LOG."""
+    for gov_role in ("ROLE_WS5_GOVERNANCE", "ROLE_WS1_PLATFORM_ADMIN"):
+        gov_conn = None
+        try:
+            gov_conn = connect_snowflake(gov_role)
+            with gov_conn.cursor() as cur:
+                cur.execute("CALL WORKPLACE_DEV.GOVERNANCE.SP_SYNC_ANSWER_AND_FEEDBACK_FROM_WS4()")
+            return
+        except Exception:
+            continue
+        finally:
+            if gov_conn is not None:
+                gov_conn.close()
+
+
 @app.post("/api/feedback")
 def submit_feedback(req: FeedbackRequest) -> dict[str, Any]:
-    """Persist positive/negative feedback linked to TRACE_ID in WORKPLACE_DEV.AI."""
+    """Persist positive/negative feedback in AI and sync immediately to GOVERNANCE.FEEDBACK_LOG."""
     conn = None
     try:
         conn = connect_snowflake(req.role or None)
@@ -125,6 +141,7 @@ def submit_feedback(req: FeedbackRequest) -> dict[str, Any]:
                 (req.trace_id, req.thread_id, req.is_positive, req.category, req.comment),
             )
             row = cur.fetchone()
+        _sync_governance_feedback_logs()
         return json.loads(row[0]) if row and isinstance(row[0], str) else (row[0] if row else {"status": "OK"})
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -144,9 +161,20 @@ def _parse_json_col(val: Any) -> Any:
     return val
 
 
+def _parse_agent_provider_model(agent_name: str | None) -> tuple[str, str]:
+    """Extract (llm_provider, llm_model) from AGENT_NAME tag 'LOCAL_TRIAL_AGENT|provider|model'."""
+    raw = str(agent_name or "")
+    if raw.startswith("LOCAL_TRIAL_AGENT|"):
+        parts = raw.split("|", 2)
+        provider = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "gemini"
+        model = parts[2].strip() if len(parts) > 2 and parts[2].strip() else "unknown"
+        return provider, model
+    return "gemini", os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
 @app.get("/api/traces")
 def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, Any]:
-    """Fetch persisted audit records from GOVERNANCE.V_ANSWER_AUDIT_TRAIL (GUNA / WS5 only)."""
+    """Fetch persisted audit records from GOVERNANCE.ANSWER_LOG (GUNA / WS5 only)."""
     active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
@@ -161,8 +189,6 @@ def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, An
         rows = []
         cols: list[str] = []
         with conn.cursor() as cur:
-            # Show ONLY real queries recorded in GOVERNANCE.ANSWER_LOG from the agent UI/CLI
-            # (excludes default/seed verification traces).
             cur.execute(
                 """
                 SELECT
@@ -183,11 +209,14 @@ def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, An
                     a.LATENCY_MS,
                     a.ANSWERED_AT_UTC AS CREATED_AT_UTC,
                     f.IS_POSITIVE AS FEEDBACK_IS_POSITIVE,
-                    f.FEEDBACK_CATEGORY
+                    f.FEEDBACK_CATEGORY,
+                    f.FEEDBACK_COMMENT,
+                    f.REVIEW_STATUS AS FEEDBACK_REVIEW_STATUS
                 FROM WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG AS a
                 LEFT JOIN WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG AS f
                     ON a.TRACE_ID = f.TRACE_ID
                 WHERE a.AGENT_NAME = 'WORKPLACE_DEV.AI.LOCAL_TRIAL_AGENT'
+                   OR a.AGENT_NAME LIKE 'LOCAL_TRIAL_AGENT|%%'
                 ORDER BY a.ANSWERED_AT_UTC DESC
                 LIMIT %s
                 """,
@@ -208,9 +237,91 @@ def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, An
                     item[k] = v
                 else:
                     item[k] = str(v)
+            provider, model_name = _parse_agent_provider_model(item.get("AGENT_NAME"))
+            item["LLM_PROVIDER"] = provider
+            item["LLM_MODEL"] = model_name
             traces.append(item)
 
         return {"traces": traces, "role": active_role}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.get("/api/feedbacks")
+def list_recent_feedbacks(limit: int = 25, role: str | None = None) -> dict[str, Any]:
+    """Fetch persisted user feedback from GOVERNANCE.FEEDBACK_LOG (GUNA / WS5 only)."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Feedback Log access is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+        )
+
+    capped = max(1, min(limit, 50))
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    f.FEEDBACK_LOG_ID,
+                    f.SOURCE_FEEDBACK_ID,
+                    f.TRACE_ID,
+                    f.USER_NAME,
+                    f.USER_ROLE,
+                    f.IS_POSITIVE AS FEEDBACK_IS_POSITIVE,
+                    f.FEEDBACK_CATEGORY,
+                    f.FEEDBACK_COMMENT,
+                    f.REVIEW_STATUS AS FEEDBACK_REVIEW_STATUS,
+                    f.CREATED_AT_UTC AS FEEDBACK_AT_UTC,
+                    a.THREAD_ID,
+                    a.AGENT_NAME,
+                    a.QUESTION_TEXT,
+                    a.ANSWER_TEXT,
+                    a.ANSWER_STATUS,
+                    a.TOOLS_INVOKED,
+                    a.SQL_QUERY_IDS,
+                    a.PRIMARY_QUERY_ID,
+                    a.SEMANTIC_VIEWS_USED,
+                    a.SEMANTIC_VERSION,
+                    a.FRESHNESS_STATUS,
+                    a.LATENCY_MS,
+                    a.ANSWERED_AT_UTC AS CREATED_AT_UTC
+                FROM WORKPLACE_DEV.GOVERNANCE.FEEDBACK_LOG AS f
+                LEFT JOIN WORKPLACE_DEV.GOVERNANCE.ANSWER_LOG AS a
+                    ON f.TRACE_ID = a.TRACE_ID
+                ORDER BY f.CREATED_AT_UTC DESC
+                LIMIT %s
+                """,
+                (capped,),
+            )
+            cols = [d[0] for d in cur.description]
+            rows = cur.fetchall()
+
+        feedbacks: list[dict[str, Any]] = []
+        for r in rows:
+            item = {}
+            for k, v in zip(cols, r):
+                if v is None:
+                    item[k] = None
+                elif k in {"TOOLS_INVOKED", "SQL_QUERY_IDS", "SEMANTIC_VIEWS_USED"}:
+                    item[k] = _parse_json_col(v)
+                elif isinstance(v, (bool, int, float)):
+                    item[k] = v
+                else:
+                    item[k] = str(v)
+            provider, model_name = _parse_agent_provider_model(item.get("AGENT_NAME"))
+            item["LLM_PROVIDER"] = provider
+            item["LLM_MODEL"] = model_name
+            feedbacks.append(item)
+
+        return {"feedbacks": feedbacks, "role": active_role}
     except HTTPException:
         raise
     except Exception as exc:
@@ -700,6 +811,9 @@ _HTML_PAGE = """<!DOCTYPE html>
       <button type="button" id="auditBtn" class="audit-btn hidden">
         Audit Log <span class="count-pill" id="auditCount">0</span>
       </button>
+      <button type="button" id="feedbackBtn" class="audit-btn hidden">
+        Feedback <span class="count-pill" id="feedbackCount">0</span>
+      </button>
       <button type="button" id="newChatBtn">New Chat</button>
     </div>
   </header>
@@ -742,6 +856,21 @@ _HTML_PAGE = """<!DOCTYPE html>
     <div id="traceList"></div>
   </aside>
 
+  <!-- Slide-over Feedback Review Drawer (Hidden by default; GUNA & WS5 Mayank only) -->
+  <aside id="feedbackDrawer" class="audit-drawer hidden" aria-label="WS5 Feedback Log">
+    <div class="drawer-head">
+      <div>
+        <h2>WS5 Answer Feedback Log</h2>
+        <div class="drawer-sub">Persisted in Snowflake <code>GOVERNANCE.FEEDBACK_LOG</code></div>
+      </div>
+      <div class="drawer-actions">
+        <button type="button" id="refreshFeedbackBtn" style="padding:5px 9px;font-size:12px;">Refresh</button>
+        <button type="button" id="closeFeedbackBtn" style="padding:5px 9px;font-size:12px;">Close</button>
+      </div>
+    </div>
+    <div id="feedbackList" style="flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;"></div>
+  </aside>
+
   <!-- Centered Audit Detail Modal -->
   <div id="auditModalBackdrop" class="modal-backdrop hidden">
     <div class="audit-modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -768,6 +897,10 @@ _HTML_PAGE = """<!DOCTYPE html>
     const auditBtn = document.getElementById("auditBtn");
     const auditCount = document.getElementById("auditCount");
     const auditDrawer = document.getElementById("auditDrawer");
+    const feedbackBtn = document.getElementById("feedbackBtn");
+    const feedbackCount = document.getElementById("feedbackCount");
+    const feedbackDrawer = document.getElementById("feedbackDrawer");
+    const feedbackList = document.getElementById("feedbackList");
     const drawerBackdrop = document.getElementById("drawerBackdrop");
     const traceList = document.getElementById("traceList");
     const auditModalBackdrop = document.getElementById("auditModalBackdrop");
@@ -1038,7 +1171,10 @@ _HTML_PAGE = """<!DOCTYPE html>
               });
               up.textContent = isPos ? "Helpful (Saved)" : "Helpful";
               down.textContent = isPos ? "Report Issue" : "Issue Saved";
-              if (AUDIT_ALLOWED.has(roleSelect.value)) loadTraces();
+              if (AUDIT_ALLOWED.has(roleSelect.value)) {
+                loadTraces();
+                loadFeedbacks();
+              }
             } catch (_) {
               up.disabled = false;
               down.disabled = false;
@@ -1062,39 +1198,54 @@ _HTML_PAGE = """<!DOCTYPE html>
     function updateAuditVisibility() {
       const allowed = AUDIT_ALLOWED.has(roleSelect.value);
       auditBtn.classList.toggle("hidden", !allowed);
+      feedbackBtn.classList.toggle("hidden", !allowed);
       if (!allowed) {
-        closeDrawer();
+        closeDrawers();
       } else {
         loadTraces();
+        loadFeedbacks();
       }
     }
 
     function openDrawer() {
       if (!AUDIT_ALLOWED.has(roleSelect.value)) return;
+      feedbackDrawer.classList.add("hidden");
       drawerBackdrop.classList.remove("hidden");
       auditDrawer.classList.remove("hidden");
       loadTraces();
     }
 
-    function closeDrawer() {
+    function openFeedbackDrawer() {
+      if (!AUDIT_ALLOWED.has(roleSelect.value)) return;
+      auditDrawer.classList.add("hidden");
+      drawerBackdrop.classList.remove("hidden");
+      feedbackDrawer.classList.remove("hidden");
+      loadFeedbacks();
+    }
+
+    function closeDrawers() {
       drawerBackdrop.classList.add("hidden");
       auditDrawer.classList.add("hidden");
+      feedbackDrawer.classList.add("hidden");
     }
 
     function openAuditDetailModal(t) {
       const semViews = Array.isArray(t.SEMANTIC_VIEWS_USED) ? t.SEMANTIC_VIEWS_USED.join(", ") : (t.SEMANTIC_VIEWS_USED || "None");
       const tools = Array.isArray(t.TOOLS_INVOKED) ? t.TOOLS_INVOKED.join(", ") : (t.TOOLS_INVOKED || "None");
       const qids = Array.isArray(t.SQL_QUERY_IDS) ? t.SQL_QUERY_IDS.join("\\n") : (t.SQL_QUERY_IDS || t.PRIMARY_QUERY_ID || "None");
-      const fbText = t.FEEDBACK_IS_POSITIVE === true ? "Positive" : t.FEEDBACK_IS_POSITIVE === false ? "Negative" : "None";
+      const fbText = t.FEEDBACK_IS_POSITIVE === true ? "Helpful (Positive)" : t.FEEDBACK_IS_POSITIVE === false ? "Issue (Negative)" : "None";
+      const providerLabel = `${(t.LLM_PROVIDER || "gemini").toUpperCase()} · ${t.LLM_MODEL || "unknown"}`;
 
       modalBody.innerHTML = `
         <div class="kv-grid">
           <div class="kv-box"><div class="kv-k">Trace ID</div><div class="kv-v">${escapeHtml(t.TRACE_ID || "-")}</div></div>
           <div class="kv-box"><div class="kv-k">User / Role</div><div class="kv-v">${escapeHtml(t.USER_NAME || "-")} &middot; ${escapeHtml(t.USER_ROLE || "-")}</div></div>
+          <div class="kv-box"><div class="kv-k">LLM Provider &amp; Model</div><div class="kv-v">${escapeHtml(providerLabel)}</div></div>
           <div class="kv-box"><div class="kv-k">Status &amp; Latency</div><div class="kv-v">${escapeHtml(t.ANSWER_STATUS || "-")} (${escapeHtml(t.LATENCY_MS ?? "?")} ms)</div></div>
-          <div class="kv-box"><div class="kv-k">Timestamp (UTC)</div><div class="kv-v">${escapeHtml(t.CREATED_AT_UTC || "-")}</div></div>
+          <div class="kv-box"><div class="kv-k">Timestamp (UTC)</div><div class="kv-v">${escapeHtml(t.CREATED_AT_UTC || t.FEEDBACK_AT_UTC || "-")}</div></div>
           <div class="kv-box"><div class="kv-k">Semantic Views (${escapeHtml(t.SEMANTIC_VERSION || "v1.0.0")})</div><div class="kv-v">${escapeHtml(semViews || "None")}</div></div>
-          <div class="kv-box"><div class="kv-k">Freshness &amp; Feedback</div><div class="kv-v">${escapeHtml(t.FRESHNESS_STATUS || "CHECKED")} &middot; FB: ${escapeHtml(fbText)}</div></div>
+          <div class="kv-box"><div class="kv-k">Freshness &amp; Feedback</div><div class="kv-v">${escapeHtml(t.FRESHNESS_STATUS || "CHECKED")} &middot; ${escapeHtml(fbText)}</div></div>
+          ${t.FEEDBACK_COMMENT ? `<div class="kv-box"><div class="kv-k">Feedback Comment (${escapeHtml(t.FEEDBACK_REVIEW_STATUS || "PENDING")})</div><div class="kv-v">${escapeHtml(t.FEEDBACK_COMMENT)}</div></div>` : ""}
         </div>
         <div class="detail-section">
           <div class="detail-label">Tools Invoked</div>
@@ -1142,14 +1293,54 @@ _HTML_PAGE = """<!DOCTYPE html>
           const meta = document.createElement("div");
           meta.className = "trace-meta";
           const stCls = t.ANSWER_STATUS === "ANSWERED" ? "ok" : "warn";
+          const prov = `${(t.LLM_PROVIDER || "gemini").toUpperCase()} (${t.LLM_MODEL || ""})`;
           const sem = Array.isArray(t.SEMANTIC_VIEWS_USED) && t.SEMANTIC_VIEWS_USED.length
             ? ` · ${t.SEMANTIC_VIEWS_USED.join(", ")}`
             : "";
-          meta.innerHTML = `<span class="badge ${stCls}">${escapeHtml(t.ANSWER_STATUS || "")}</span><span>${escapeHtml(t.USER_NAME || "")} (${escapeHtml(t.USER_ROLE || "")})${escapeHtml(sem)} · ${escapeHtml(t.LATENCY_MS ?? "?")}ms</span>`;
+          const fbBadge = t.FEEDBACK_IS_POSITIVE === true
+            ? '<span class="badge ok">Helpful</span>'
+            : t.FEEDBACK_IS_POSITIVE === false
+              ? '<span class="badge err">Issue</span>'
+              : "";
+          meta.innerHTML = `<span class="badge ${stCls}">${escapeHtml(t.ANSWER_STATUS || "")}</span><span class="badge sem">${escapeHtml(prov)}</span>${fbBadge}<span>${escapeHtml(t.USER_NAME || "")} (${escapeHtml(t.USER_ROLE || "")})${escapeHtml(sem)} · ${escapeHtml(t.LATENCY_MS ?? "?")}ms</span>`;
           card.appendChild(q);
           card.appendChild(meta);
           card.onclick = () => openAuditDetailModal(t);
           traceList.appendChild(card);
+        }
+      } catch (_) {}
+    }
+
+    async function loadFeedbacks() {
+      if (!AUDIT_ALLOWED.has(roleSelect.value)) return;
+      try {
+        const res = await fetch(`/api/feedbacks?limit=25&role=${encodeURIComponent(roleSelect.value)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.feedbacks || [];
+        feedbackCount.textContent = String(items.length);
+        feedbackList.innerHTML = "";
+        if (!items.length) {
+          feedbackList.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px;">No feedback recorded yet in Snowflake.</div>';
+          return;
+        }
+        for (const f of items) {
+          const card = document.createElement("div");
+          card.className = "trace-card";
+          const q = document.createElement("div");
+          q.className = "trace-q";
+          q.textContent = f.QUESTION_TEXT || f.FEEDBACK_COMMENT || "(feedback record)";
+          const meta = document.createElement("div");
+          meta.className = "trace-meta";
+          const fbBadge = f.FEEDBACK_IS_POSITIVE === true
+            ? '<span class="badge ok">Helpful</span>'
+            : '<span class="badge err">Issue</span>';
+          const prov = `${(f.LLM_PROVIDER || "gemini").toUpperCase()} (${f.LLM_MODEL || ""})`;
+          meta.innerHTML = `${fbBadge}<span class="badge sem">${escapeHtml(prov)}</span><span>${escapeHtml(f.USER_NAME || "")} (${escapeHtml(f.USER_ROLE || "")}) · ${escapeHtml(f.FEEDBACK_CATEGORY || "")} · ${escapeHtml(f.FEEDBACK_REVIEW_STATUS || "PENDING")}</span>`;
+          card.appendChild(q);
+          card.appendChild(meta);
+          card.onclick = () => openAuditDetailModal(f);
+          feedbackList.appendChild(card);
         }
       } catch (_) {}
     }
@@ -1229,9 +1420,12 @@ _HTML_PAGE = """<!DOCTYPE html>
 
     roleSelect.addEventListener("change", updateAuditVisibility);
     auditBtn.onclick = openDrawer;
-    document.getElementById("closeDrawerBtn").onclick = closeDrawer;
-    drawerBackdrop.onclick = closeDrawer;
+    feedbackBtn.onclick = openFeedbackDrawer;
+    document.getElementById("closeDrawerBtn").onclick = closeDrawers;
+    document.getElementById("closeFeedbackBtn").onclick = closeDrawers;
+    drawerBackdrop.onclick = closeDrawers;
     document.getElementById("refreshTracesBtn").onclick = loadTraces;
+    document.getElementById("refreshFeedbackBtn").onclick = loadFeedbacks;
     document.getElementById("closeModalBtn").onclick = closeAuditDetailModal;
     auditModalBackdrop.onclick = (e) => {
       if (e.target === auditModalBackdrop) closeAuditDetailModal();
@@ -1239,7 +1433,7 @@ _HTML_PAGE = """<!DOCTYPE html>
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeAuditDetailModal();
-        closeDrawer();
+        closeDrawers();
       }
     });
 
