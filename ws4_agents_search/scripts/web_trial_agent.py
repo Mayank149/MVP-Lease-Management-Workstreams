@@ -65,7 +65,7 @@ def _get_llm_config() -> tuple[genai.Client | None, str, str, str]:
             detail="Set GEMINI_API_KEY and/or GROQ_API_KEY in ws4_agents_search/.env or environment.",
         )
     gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     client = genai.Client(api_key=api_key) if api_key else None
     return client, gemini_model, groq_key, groq_model
 
@@ -76,7 +76,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-        "groq_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         "default_role": os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS"),
         "snowflake_configured": bool(os.getenv("SNOWFLAKE_ACCOUNT") and os.getenv("SNOWFLAKE_USER")),
         "gemini_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),

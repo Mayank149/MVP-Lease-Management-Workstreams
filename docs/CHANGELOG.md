@@ -45,3 +45,16 @@ Chronological record of workstream implementation, live Snowflake deployment, an
 
 4. **Documentation Cleanup**
    - Added plain-English SQL file guides to all workstream READMEs (`ws2_semantics`, `ws3_data_freshness`, `ws4_agents_search`, `ws5_governance_evaluation`), updated root `README.md`, and created this `docs/CHANGELOG.md`.
+
+---
+
+## 2026-12-15 — Local/Web Trial Assistant, Groq Fallback & Feedback Review
+
+1. **Web Chat UI & Multi-Role Support (`ws4_agents_search/scripts/web_trial_agent.py`, `local_trial_agent.py`)**
+   - Added XSS-safe built-in Markdown renderer (tables, headings, lists, code blocks) and clean dark-slate executive UI.
+   - Added per-role `.env` credential routing for all 8 roles (`WS1`–`WS5`, `LEADERSHIP_APAC`, `LEGAL`, `FINANCE`) with `USE SECONDARY ROLES NONE` for `ROLE_PERSONA_*` sessions and strict guard against mixing usernames/passwords.
+   - Fixed empty-response bug when Gemini exhausts tool-call iterations by adding a final tool-free summarization pass.
+   - Added `GROQ_API_KEY` / `GROQ_MODEL` automatic fallback and recorded `LLM_PROVIDER` (`gemini`/`groq`) + `LLM_MODEL` into `GOVERNANCE.ANSWER_LOG`.
+   - Added 7 quick demo test cases, **New Chat** (clears UI chat without clearing Snowflake Audit Log), and hidden scrollbars.
+   - Restricted **Audit Log** and **Feedback** slide-over drawers + centered detail modals to `ROLE_WS1_PLATFORM_ADMIN` (`GUNA`) and `ROLE_WS5_GOVERNANCE` (`MAYANK`), with immediate `GOVERNANCE.FEEDBACK_LOG` sync on feedback submission.
+   - Added root `requirements.txt`, updated `ws4_agents_search/scripts/requirements_local_agent.txt`, and organized UI screenshots under `docs/images/`.

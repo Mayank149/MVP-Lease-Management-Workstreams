@@ -269,7 +269,7 @@ class SnowflakeAgentToolbox:
 
 
 _GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-_DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+_DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 _TOOL_SPECS: list[dict[str, Any]] = [
     {
