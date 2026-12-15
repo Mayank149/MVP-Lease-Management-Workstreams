@@ -380,10 +380,19 @@ _HTML_PAGE = """<!DOCTYPE html>
       background: rgba(15, 23, 42, 0.92);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       z-index: 10;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    @media (max-width: 1020px) {
+      header { flex-wrap: wrap; }
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto; }
+    #threadLabel {
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .dot {
       width: 10px;
       height: 10px;
@@ -413,7 +422,7 @@ _HTML_PAGE = """<!DOCTYPE html>
       font-size: 11px;
       font-weight: 500;
     }
-    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
     .role-wrap { display: flex; align-items: center; gap: 8px; }
     .role-label { font-size: 12px; color: var(--muted); font-weight: 500; }
     select, button {
@@ -1045,9 +1054,13 @@ _HTML_PAGE = """<!DOCTYPE html>
 
     function setThread(tid) {
       currentThreadId = tid;
-      threadLabel.textContent = tid
-        ? `Chat Thread: ${tid}`
-        : "New Chat · WORKPLACE_DEV";
+      if (tid) {
+        threadLabel.textContent = `Thread: ${tid.slice(0, 8)}...`;
+        threadLabel.title = `Chat Thread: ${tid}`;
+      } else {
+        threadLabel.textContent = "New Chat · WORKPLACE_DEV";
+        threadLabel.title = "";
+      }
     }
 
     function renderWelcomeMessage() {
