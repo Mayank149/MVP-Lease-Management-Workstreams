@@ -1,0 +1,282 @@
+# =============================================================================
+# WS2 (Ishita · Semantics and Reference)
+# Open Semantic Interchange (OSI) YAML: SV_LEASING_OSI_PILOT
+# Purpose: OSI YAML definition matching WORKPLACE_DEV.SEMANTIC.SV_LEASING.
+# =============================================================================
+version: "0.1.1"
+semantic_model:
+  - name: SV_LEASING_OSI_PILOT
+    description: "WS2 OSI YAML (M3): Lease portfolio, rent, and lifecycle history."
+    datasets:
+      - name: buildings
+        source: WORKPLACE_DEV.REFERENCE.BUILDINGS
+        primary_key:
+          - building_id
+        description: "Canonical workplace buildings"
+        fields:
+          - name: building_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: BUILDING_ID
+            dimension:
+              is_time: false
+            description: "Canonical building ID"
+          - name: building_name
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: BUILDING_NAME
+            dimension:
+              is_time: false
+            description: "Canonical building name"
+          - name: region
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: REGION
+            dimension:
+              is_time: false
+            description: "Workplace region"
+
+      - name: floors
+        source: WORKPLACE_DEV.REFERENCE.FLOORS
+        primary_key:
+          - floor_id
+        description: "Canonical workplace floors"
+        fields:
+          - name: floor_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: FLOOR_ID
+            dimension:
+              is_time: false
+            description: "Canonical floor ID"
+          - name: building_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: BUILDING_ID
+            dimension:
+              is_time: false
+            description: "Parent canonical building ID"
+          - name: floor_name
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: FLOOR_NAME
+            dimension:
+              is_time: false
+            description: "Canonical floor name"
+
+      - name: leases
+        source: WORKPLACE_DEV.REFERENCE.V_LEASES_CURRENT_RESOLVED
+        primary_key:
+          - lease_number
+        description: "Latest deduplicated lease state per lease_number"
+        fields:
+          - name: lease_number
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: LEASE_NUMBER
+            dimension:
+              is_time: false
+            description: "Unique lease identifier"
+          - name: floor_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: FLOOR_ID
+            dimension:
+              is_time: false
+            description: "Canonical floor ID"
+          - name: property_code
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: PROPERTY_CODE
+            dimension:
+              is_time: false
+            description: "Source property system code"
+          - name: stage_name
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: STAGE_NAME
+            dimension:
+              is_time: false
+            description: "Normalized lease stage (ACTIVE, IN_REVIEW, RENEWAL_DISCUSSION, DRAFT)"
+          - name: currency_code
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: CURRENCY_CODE
+            dimension:
+              is_time: false
+            description: "3-letter currency code (e.g. AUD)"
+          - name: commencement_date
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: COMMENCEMENT_DATE
+            dimension:
+              is_time: true
+            description: "Lease commencement date"
+          - name: expiry_date
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: EXPIRY_DATE
+            dimension:
+              is_time: true
+            description: "Lease expiry date"
+          - name: monthly_rent
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: MONTHLY_RENT
+            description: "Current monthly rent amount"
+          - name: annual_rent
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: ANNUAL_RENT
+            description: "Current annualised rent (monthly_rent * 12)"
+
+      - name: rent_history
+        source: WORKPLACE_DEV.REFERENCE.V_LEASE_RENT_HISTORY_RESOLVED
+        primary_key:
+          - rent_history_id
+        description: "SCD Type 2 lease rent history"
+        fields:
+          - name: rent_history_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: RENT_HISTORY_ID
+            dimension:
+              is_time: false
+          - name: lease_number
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: LEASE_NUMBER
+            dimension:
+              is_time: false
+          - name: valid_from
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: VALID_FROM
+            dimension:
+              is_time: true
+            description: "SCD2 rent interval start date"
+          - name: valid_to
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: VALID_TO
+            dimension:
+              is_time: true
+            description: "SCD2 rent interval end date (NULL = current)"
+          - name: is_current
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: IS_CURRENT
+            dimension:
+              is_time: false
+            description: "Whether rent interval is currently active"
+          - name: hist_monthly_rent
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: MONTHLY_RENT
+            description: "Historical interval monthly rent"
+
+      - name: stage_history
+        source: WORKPLACE_DEV.REFERENCE.V_LEASE_STAGE_HISTORY_RESOLVED
+        primary_key:
+          - stage_history_id
+        description: "SCD Type 2 lease stage history"
+        fields:
+          - name: stage_history_id
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: STAGE_HISTORY_ID
+            dimension:
+              is_time: false
+          - name: lease_number
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: LEASE_NUMBER
+            dimension:
+              is_time: false
+          - name: hist_stage_name
+            expression:
+              dialects:
+                - dialect: ANSI_SQL
+                  expression: STAGE_NAME
+            dimension:
+              is_time: false
+            description: "Historical lease stage name"
+
+    relationships:
+      - name: floors_to_buildings
+        from: floors
+        to: buildings
+        from_columns:
+          - building_id
+        to_columns:
+          - building_id
+      - name: leases_to_floors
+        from: leases
+        to: floors
+        from_columns:
+          - floor_id
+        to_columns:
+          - floor_id
+      - name: rent_hist_to_leases
+        from: rent_history
+        to: leases
+        from_columns:
+          - lease_number
+        to_columns:
+          - lease_number
+      - name: stage_hist_to_leases
+        from: stage_history
+        to: leases
+        from_columns:
+          - lease_number
+        to_columns:
+          - lease_number
+
+    metrics:
+      - name: lease_count
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: COUNT(leases.lease_number)
+        description: "Count of distinct current leases"
+      - name: total_monthly_rent
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: ROUND(SUM(leases.monthly_rent), 2)
+        description: "Sum of current monthly rent"
+      - name: total_annual_rent
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: ROUND(SUM(leases.annual_rent), 2)
+        description: "Sum of current annualised rent"
+      - name: avg_monthly_rent
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: ROUND(AVG(leases.monthly_rent), 2)
+        description: "Average monthly rent per lease"

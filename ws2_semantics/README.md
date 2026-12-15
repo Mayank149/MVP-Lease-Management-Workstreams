@@ -13,7 +13,8 @@ Executed under `ROLE_WS2_SEMANTICS` using `WH_WORKPLACE_APP_XS`:
   - `REFERENCE.BUILDINGS` — Canonical buildings (`BLD-TWR-A` *Tower A*, `BLD-BLDG-C` *Building C*, `BLD-TWR-D` *Tower D*, region `APAC`).
   - `REFERENCE.FLOORS` — Canonical floors (`FLR-TWR-A-07` *Level 7*, `FLR-TWR-A-08` *Level 8*, `FLR-BLDG-C-03` *Floor 3*, `FLR-TWR-D-02` *Level 2*).
   - `REFERENCE.SPACE_MASTER` — Current desk capacity (`TOTAL_DESKS`, `BOOKABLE_DESKS`, `CLOSURES`) synced dynamically from WS3 `CURATED.DT_SPACE_CAPACITY` (`IS_CURRENT_RECORD = TRUE`).
-  - `REFERENCE.LOCATION_CROSSWALK` — Reconciles all 18 source-system codes (`DESK_INVENTORY`, `SENSOR_READING`, `SPACE_MASTER`, `LEASE_RECORDS`, `LEASE_PDF_PARSED`) to canonical `BUILDING_ID` & `FLOOR_ID`.
+  - `REFERENCE.LOCATION_MAPPING_RULES`, `REFERENCE.LOCATION_CROSSWALK_STAGING`, `REFERENCE.V_CROSSWALK_APPROVAL_QUEUE` — Data-driven mapping rules & steward approval queue. `SP_DISCOVER_AND_PROPOSE_CROSSWALKS` discovers source codes from WS3, auto-approves high-confidence matches into `LOCATION_CROSSWALK`, and queues unknowns for `SP_REVIEW_CROSSWALK_CANDIDATE`.
+  - `REFERENCE.LOCATION_CROSSWALK` — Active approved source-to-canonical mappings consumed by WS2 resolved views and WS5 Row Access Policies.
 - **Guardrail & Resolved Views:**
   - `REFERENCE.V_UNMAPPED_SOURCE_CODES` — Detects any new unmapped codes in `CURATED.V_SOURCE_LOCATION_IDENTIFIERS` (verified `0` unmapped rows).
   - `REFERENCE.V_OCCUPANCY_HOURLY_RESOLVED` & `V_OCCUPANCY_DAILY_RESOLVED` — Hourly/daily UTC occupancy enriched with `BUILDING_ID`, `FLOOR_ID`, `PLANNED_CLOSURES`, and `EFFECTIVE_AVAILABLE_DESK_HOURS`.
@@ -36,7 +37,10 @@ Executed under `ROLE_WS2_SEMANTICS` using `WH_WORKPLACE_APP_XS`:
 | 3 | [`sql/03_semantic_view_utilisation.sql`](sql/03_semantic_view_utilisation.sql) | Creates `SEMANTIC.SV_UTILISATION` (M1) |
 | 4 | [`sql/04_semantic_view_leasing.sql`](sql/04_semantic_view_leasing.sql) | Creates `SEMANTIC.SV_LEASING` (M3) |
 | 5 | [`sql/05_semantic_view_workplace.sql`](sql/05_semantic_view_workplace.sql) | Creates `SEMANTIC.SV_WORKPLACE` (M3 cross-domain, zero rent fan-out) |
-| 90 | [`sql/90_test_and_verify_ws2.sql`](sql/90_test_and_verify_ws2.sql) | Crosswalk integrity checks + 2 verified `SEMANTIC_VIEW(...)` SQL queries per Semantic View (6 total) |
+| 6 | [`sql/06_osi_yaml_pilot_utilisation.sql`](sql/06_osi_yaml_pilot_utilisation.sql) | OSI YAML pilot (`yaml/sv_utilisation_osi.yaml`) -> `SV_UTILISATION_OSI_PILOT` + parity validation vs `SV_UTILISATION` |
+| 7 | [`sql/07_osi_yaml_leasing_and_workplace.sql`](sql/07_osi_yaml_leasing_and_workplace.sql) | OSI YAML conversion (`yaml/sv_leasing_osi.yaml`, `yaml/sv_workplace_osi.yaml`) -> `SV_LEASING_OSI_PILOT` & `SV_WORKPLACE_OSI_PILOT` + parity checks |
+| 8 | [`sql/08_manual_sql_vs_semantic_views.sql`](sql/08_manual_sql_vs_semantic_views.sql) | Worked `38.2%` / `44.5%` math, hand-written SQL vs Semantic View `EXCEPT` comparisons, and 10 verified queries + `V_NAME_LOOKUP` |
+| 90 | [`sql/90_test_and_verify_ws2.sql`](sql/90_test_and_verify_ws2.sql) | Crosswalk integrity, duplicate/inactive/spaces/unmapped/multi-lease/zero-denom/no-occ/rent fan-out/known-value tests |
 
 ---
 
@@ -63,4 +67,5 @@ Executed under `ROLE_WS2_SEMANTICS` using `WH_WORKPLACE_APP_XS`:
 ## Documentation
 - [`docs/CANONICAL_MODEL_AND_CROSSWALK.md`](docs/CANONICAL_MODEL_AND_CROSSWALK.md) — Canonical IDs and source-to-canonical mappings
 - [`docs/METRIC_DEFINITIONS.md`](docs/METRIC_DEFINITIONS.md) — Formal formulas, denominators, closures, synonyms, and test questions
+- [`docs/SQL_SEMANTIC_VIEW_VS_OSI_YAML.md`](docs/SQL_SEMANTIC_VIEW_VS_OSI_YAML.md) — How SQL Semantic Views and OSI YAML work, how to make changes with examples, and the agreed change process
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Semantic View syntax, schema-grant, and grain notes
