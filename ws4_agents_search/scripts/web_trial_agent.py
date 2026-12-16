@@ -971,6 +971,40 @@ _HTML_PAGE = """<!DOCTYPE html>
     }
     .fb-row { display: flex; gap: 6px; align-items: center; }
     .fb-btn { padding: 3px 9px; font-size: 11.5px; }
+    .confidence-footer {
+      margin-top: 10px;
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .conf-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .conf-track {
+      width: 68px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }
+    .conf-fill { height: 100%; border-radius: 999px; }
+    .conf-fill.ok { background: var(--ok); }
+    .conf-fill.warn { background: var(--warn); }
+    .conf-fill.err { background: var(--err); }
+    .conf-reasons {
+      color: var(--muted);
+      font-size: 11px;
+    }
 
     /* Composer */
     form.composer {
@@ -1583,6 +1617,24 @@ _HTML_PAGE = """<!DOCTYPE html>
         }
 
         wrap.appendChild(meta);
+
+        if (metaObj.confidence_score != null) {
+          const score = Number(metaObj.confidence_score);
+          const lbl = metaObj.confidence_label || (score >= 85 ? "HIGH" : score >= 60 ? "MEDIUM" : "LOW");
+          const cls = lbl === "HIGH" ? "ok" : lbl === "MEDIUM" ? "warn" : "err";
+          const reasons = Array.isArray(metaObj.confidence_reasons) ? metaObj.confidence_reasons.join(" · ") : "";
+
+          const cf = document.createElement("div");
+          cf.className = "confidence-footer";
+          cf.innerHTML = `
+            <div class="conf-left">
+              <span class="badge ${cls}">Confidence: ${escapeHtml(score)}% (${escapeHtml(lbl)})</span>
+              <div class="conf-track"><div class="conf-fill ${cls}" style="width:${Math.max(0, Math.min(100, score))}%"></div></div>
+            </div>
+            <div class="conf-reasons">${escapeHtml(reasons)}</div>
+          `;
+          wrap.appendChild(cf);
+        }
       }
 
       messagesEl.appendChild(wrap);

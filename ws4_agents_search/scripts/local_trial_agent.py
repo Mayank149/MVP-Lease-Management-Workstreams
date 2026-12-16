@@ -175,6 +175,9 @@ class SnowflakeAgentToolbox:
         self.semantic_views_used: set[str] = set()
         self.citations: list[dict[str, Any]] = []
         self.last_freshness: dict[str, Any] | None = None
+        self.tool_errors: int = 0
+        self.nonempty_sql_rows: int = 0
+        self.nonempty_clause_hits: int = 0
 
     def _add_citation(
         self,
@@ -222,7 +225,9 @@ class SnowflakeAgentToolbox:
             "CALL WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES(%s, %s, %s, %s, %s)",
             (search_query, lease_number_filter, building_filter, latest_only, result_limit),
         )
-        for item in res.get("results") or []:
+        clause_results = res.get("results") or []
+        self.nonempty_clause_hits += len(clause_results)
+        for item in clause_results:
             if isinstance(item, dict):
                 lease_num = item.get("lease_number") or "Unknown Lease"
                 fname = item.get("file_name") or "Unknown File"
@@ -318,6 +323,7 @@ class SnowflakeAgentToolbox:
             cols = [d[0] for d in cur.description]
             rows = cur.fetchmany(50)
         qid = self.sql_query_ids[-1] if self.sql_query_ids else None
+        self.nonempty_sql_rows += len(rows)
         formatted_rows = [dict(zip(cols, [str(v) if v is not None else None for v in r])) for r in rows]
         preview = "\n".join(json.dumps(r) for r in formatted_rows[:3]) if formatted_rows else "(0 rows)"
         cid = self._add_citation(
@@ -515,7 +521,92 @@ def _dispatch_tool_call(
                 _emit_progress(on_progress, "tool_done", f"Snowflake SQL returned {rc} row(s)")
         return res
     except Exception as exc:  # surface tool/SQL errors transparently to the model
+        toolbox.tool_errors += 1
         return {"error": str(exc)}
+
+
+def _compute_confidence_score(
+    toolbox: SnowflakeAgentToolbox,
+    status: str,
+    freshness_summary: str | None,
+    fallback_used: bool,
+    llm_called_tools: bool,
+) -> tuple[int, str, list[str]]:
+    """Compute a deterministic 0-100 confidence score from actual tool, SQL, and freshness evidence."""
+    reasons: list[str] = []
+
+    if status in {"REFUSED_UNAUTHORIZED", "REFUSED_UNSUPPORTED"}:
+        score = 65
+        if llm_called_tools:
+            score += 20
+            reasons.append("Policy/capability verified via Snowflake tools")
+        else:
+            score += 15
+            reasons.append("Strict domain/privacy boundary enforced")
+        if toolbox.tool_errors == 0:
+            score += 10
+            reasons.append("0 tool errors")
+        else:
+            score -= min(20, toolbox.tool_errors * 10)
+            reasons.append(f"{toolbox.tool_errors} tool error(s)")
+    else:
+        score = 0
+        # 1. Grounded data evidence (0-45)
+        if toolbox.nonempty_sql_rows > 0 or toolbox.nonempty_clause_hits > 0:
+            score += 45
+            parts = []
+            if toolbox.nonempty_sql_rows > 0:
+                parts.append(f"{toolbox.nonempty_sql_rows} SQL row(s)")
+            if toolbox.nonempty_clause_hits > 0:
+                parts.append(f"{toolbox.nonempty_clause_hits} clause match(es)")
+            reasons.append("Grounded in " + " & ".join(parts))
+        elif "RunGovernedSQL" in toolbox.tools_invoked or "LeaseClauseSearch" in toolbox.tools_invoked:
+            score += 25
+            reasons.append("Queried Snowflake cleanly (0 matching rows)")
+        elif llm_called_tools and ("DataFreshnessCheck" in toolbox.tools_invoked or "SupportedCapabilitiesCheck" in toolbox.tools_invoked):
+            score += 40
+            reasons.append("Verified via Snowflake metadata/freshness check")
+        else:
+            score += 10
+            reasons.append("No primary data tool output")
+
+        # 2. Semantic / governed tool layer (0-20)
+        if toolbox.semantic_views_used:
+            score += 20
+            reasons.append(f"Semantic view: {', '.join(sorted(toolbox.semantic_views_used))}")
+        elif "LeaseClauseSearch" in toolbox.tools_invoked or (llm_called_tools and ("DataFreshnessCheck" in toolbox.tools_invoked or "SupportedCapabilitiesCheck" in toolbox.tools_invoked)):
+            score += 15
+            reasons.append("Caller-governed Snowflake procedure")
+        elif "RunGovernedSQL" in toolbox.tools_invoked:
+            score += 10
+            reasons.append("Read-only governed SQL")
+
+        # 3. Freshness verification (0-15)
+        if freshness_summary == "FRESH":
+            score += 15
+            reasons.append("Freshness: FRESH")
+        elif freshness_summary:
+            score += 8
+            reasons.append(f"Freshness: {freshness_summary}")
+
+        # 4. Traceability & execution health (0-20)
+        if toolbox.sql_query_ids:
+            score += 10
+            reasons.append(f"{len(toolbox.sql_query_ids)} Snowflake query ID(s)")
+        if toolbox.tool_errors == 0:
+            score += 10
+            reasons.append("0 tool errors")
+        else:
+            score += max(0, 10 - 5 * toolbox.tool_errors)
+            reasons.append(f"{toolbox.tool_errors} tool error(s)")
+
+        if fallback_used:
+            score -= 5
+            reasons.append("Groq fallback used")
+
+    score = max(0, min(100, int(score)))
+    label = "HIGH" if score >= 85 else ("MEDIUM" if score >= 60 else "LOW")
+    return score, label, reasons
 
 
 def _run_gemini_loop(
@@ -850,6 +941,7 @@ def run_turn(
     else:
         raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
+    llm_called_tools = len(toolbox.tools_invoked) > 0
     if toolbox.last_freshness is None:
         _emit_progress(on_progress, "tool_call", "Verifying latest dataset freshness in Snowflake...")
         toolbox.data_freshness_check("ALL")
@@ -891,6 +983,14 @@ def run_turn(
         datasets = toolbox.last_freshness.get("datasets") or []
         statuses = {d.get("ingestion_freshness_status") for d in datasets if isinstance(d, dict) and d.get("ingestion_freshness_status")}
         freshness_summary = ", ".join(sorted(statuses)) if statuses else "CHECKED"
+
+    confidence_score, confidence_label, confidence_reasons = _compute_confidence_score(
+        toolbox,
+        status,
+        freshness_summary,
+        fallback_used,
+        llm_called_tools,
+    )
 
     try:
         agent_tag = f"LOCAL_TRIAL_AGENT|{llm_provider}|{llm_model}"
@@ -934,6 +1034,9 @@ def run_turn(
         "semantic_views_used": sorted(toolbox.semantic_views_used),
         "citations": toolbox.citations,
         "freshness_status": freshness_summary,
+        "confidence_score": confidence_score,
+        "confidence_label": confidence_label,
+        "confidence_reasons": confidence_reasons,
         "sql_query_ids": toolbox.sql_query_ids,
         "latency_ms": elapsed_ms,
         "answer": answer_text,
@@ -983,7 +1086,7 @@ def main() -> None:
             out = run_turn(conn, client, model, q, thread_id)
             thread_id = out["thread_id"]
             last_trace_id = out["trace_id"]
-            print(f"\nAssistant ({out['answer_status']}, {out['latency_ms']} ms):\n{out['answer']}")
+            print(f"\nAssistant ({out['answer_status']}, confidence={out['confidence_score']}% {out['confidence_label']}, {out['latency_ms']} ms):\n{out['answer']}")
             print(f"[thread={thread_id} trace={last_trace_id} tools={out['tools_invoked']}]")
     finally:
         conn.close()
