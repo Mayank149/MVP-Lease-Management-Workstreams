@@ -525,7 +525,9 @@ _HTML_PAGE = """<!DOCTYPE html>
     *::-webkit-scrollbar { display: none; }
     body {
       margin: 0;
-      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
       background: radial-gradient(circle at top right, #0f1f3d 0%, var(--bg) 55%);
       color: var(--text);
       height: 100vh;
@@ -788,47 +790,58 @@ _HTML_PAGE = """<!DOCTYPE html>
     .progress-step.done { color: #86efac; }
     .progress-step.warn { color: #fcd34d; }
     .step-icon { width: 14px; text-align: center; flex-shrink: 0; }
-    .msg-body { word-break: break-word; }
+    .msg-body { word-break: break-word; font-size: 15px; line-height: 1.72; color: #d8e1ee; }
     .msg-body > *:first-child { margin-top: 0; }
     .msg-body > *:last-child { margin-bottom: 0; }
-    .msg-body p { margin: 0 0 10px 0; }
+    .msg-body p { margin: 0 0 12px 0; }
+    .msg-body strong { color: #f1f5f9; font-weight: 600; }
+    .msg-body mark {
+      background: rgba(56, 189, 248, 0.12);
+      color: #bae6fd;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 500;
+    }
     .msg-body h1, .msg-body h2, .msg-body h3, .msg-body h4 {
-      margin: 14px 0 8px 0;
-      font-weight: 650;
-      color: #f8fafc;
-      line-height: 1.3;
+      margin: 18px 0 8px 0;
+      font-weight: 600;
+      color: #f1f5f9;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
     }
     .msg-body h1 { font-size: 17px; }
-    .msg-body h2 { font-size: 16px; }
-    .msg-body h3 { font-size: 15px; color: var(--accent); }
-    .msg-body h4 { font-size: 14px; }
-    .msg-body ul, .msg-body ol { margin: 6px 0 10px 0; padding-left: 20px; }
-    .msg-body li { margin: 4px 0; }
+    .msg-body h2 { font-size: 15.5px; border-bottom: 1px solid rgba(51, 65, 85, 0.55); padding-bottom: 5px; }
+    .msg-body h3 { font-size: 14.5px; color: #7dd3fc; }
+    .msg-body h4 { font-size: 13.5px; color: #cbd5e1; }
+    .msg-body ul, .msg-body ol { margin: 6px 0 12px 0; padding-left: 20px; }
+    .msg-body li { margin: 6px 0; }
+    .msg-body li::marker { color: #60a5fa; }
     .msg-body code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12.5px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      padding: 1px 5px;
+      font-size: 13px;
+      background: rgba(30, 41, 59, 0.7);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+      padding: 1px 6px;
       border-radius: 5px;
       color: #bae6fd;
     }
     .msg-body pre {
       margin: 10px 0;
-      padding: 12px;
-      border-radius: 8px;
-      background: #050a14;
+      padding: 12px 14px;
+      border-radius: 9px;
+      background: rgba(23, 35, 58, 0.75);
       border: 1px solid var(--border);
       overflow-x: auto;
     }
     .msg-body pre code { background: transparent; border: none; padding: 0; color: #e2e8f0; }
     .msg-body blockquote {
-      margin: 8px 0;
-      padding: 8px 12px;
-      border-left: 3px solid var(--accent);
-      background: rgba(56, 189, 248, 0.07);
+      margin: 10px 0;
+      padding: 10px 14px;
+      border-left: 3px solid rgba(96, 165, 250, 0.65);
+      background: rgba(30, 41, 59, 0.48);
       color: #cbd5e1;
-      border-radius: 0 6px 6px 0;
+      border-radius: 0 8px 8px 0;
+      font-style: italic;
     }
     .table-wrap {
       overflow-x: auto;
@@ -878,96 +891,56 @@ _HTML_PAGE = """<!DOCTYPE html>
     .badge.err { color: var(--err); background: var(--err-soft); border-color: rgba(239, 68, 68, 0.3); }
     .badge.sem { color: #7dd3fc; background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); font-weight: 600; }
 
-    /* Interactive [1] Citations with Hover Popover */
-    .cite-pill {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 0 5px;
-      margin: 0 2px;
-      font-size: 11px;
-      font-weight: 700;
-      line-height: 1.5;
-      color: #7dd3fc;
-      background: rgba(56, 189, 248, 0.14);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      border-radius: 5px;
+    /* Subtle Underlined Hover Citations (No inline boxes) */
+    .cite-word {
+      border-bottom: 1.5px dotted rgba(96, 165, 250, 0.75);
+      padding-bottom: 1px;
+      border-radius: 2px;
       cursor: help;
-      vertical-align: baseline;
+      transition: background 0.15s, border-color 0.15s;
     }
-    .cite-pill:hover, .cite-pill:focus {
-      background: rgba(56, 189, 248, 0.28);
-      border-color: var(--accent);
+    .cite-word:hover, .cite-word:focus {
+      background: rgba(56, 189, 248, 0.12);
+      border-bottom-color: #7dd3fc;
       outline: none;
     }
-    .cite-popover {
-      display: none;
-      position: absolute;
-      left: 0;
-      bottom: calc(100% + 8px);
-      z-index: 60;
-      width: 380px;
-      max-width: 82vw;
-      padding: 10px 12px;
+    .cite-tooltip {
+      position: fixed;
+      z-index: 120;
+      width: 360px;
+      max-width: min(90vw, 400px);
+      padding: 11px 13px;
       border-radius: 10px;
-      background: #0b1220;
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      background: #131f35;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
       color: var(--text);
-      font-size: 12px;
-      font-weight: 400;
-      line-height: 1.45;
-      text-align: left;
-      white-space: normal;
-      pointer-events: auto;
+      font-size: 12.5px;
+      line-height: 1.5;
+      pointer-events: none;
     }
-    .cite-pill:hover .cite-popover,
-    .cite-pill:focus .cite-popover {
-      display: block;
-    }
-    .cite-pop-title { font-weight: 700; color: #e0f2fe; margin-bottom: 3px; }
+    .cite-pop-title { font-weight: 650; color: #e0f2fe; margin-bottom: 2px; }
     .cite-pop-desc { color: #cbd5e1; margin-bottom: 6px; font-size: 11.5px; }
     .cite-pop-obj {
       display: inline-block;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 10.5px;
-      color: #7dd3fc;
+      font-size: 11px;
+      color: #93c5fd;
       background: rgba(56, 189, 248, 0.1);
-      padding: 2px 6px;
+      padding: 1px 6px;
       border-radius: 4px;
-      margin-bottom: 6px;
+      margin-bottom: 7px;
     }
     .cite-pop-truth {
-      margin: 0;
-      padding: 7px 8px;
-      background: #0f172a;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      color: #e2e8f0;
-      max-height: 180px;
+      padding: 7px 10px;
+      background: rgba(30, 41, 59, 0.68);
+      border-left: 2px solid rgba(96, 165, 250, 0.5);
+      border-radius: 0 6px 6px 0;
+      font-size: 12px;
+      color: #cbd5e1;
+      max-height: 140px;
       overflow-y: auto;
       white-space: pre-wrap;
       word-break: break-word;
-    }
-
-    /* Sources strip */
-    .sources-strip {
-      margin-top: 10px;
-      padding-top: 8px;
-      border-top: 1px dashed rgba(148, 163, 184, 0.25);
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-      font-size: 11.5px;
-    }
-    .strip-label {
-      color: var(--muted);
-      font-weight: 600;
-      margin-right: 4px;
     }
     .fb-row { display: flex; gap: 6px; align-items: center; }
     .fb-btn { padding: 3px 9px; font-size: 11.5px; }
@@ -1264,11 +1237,17 @@ _HTML_PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Shared Floating Citation Tooltip (never nested inside paragraphs) -->
+  <div id="citeTooltip" class="cite-tooltip hidden" role="tooltip"></div>
+
   <script>
     const AUDIT_ALLOWED = new Set(["ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"]);
     let currentThreadId = null;
     let roleMetadata = [];
     let cachedTraces = [];
+    let citeCounter = 0;
+    const citeRegistry = {};
+    const citeTooltipEl = document.getElementById("citeTooltip");
 
     const messagesEl = document.getElementById("messages");
     const formEl = document.getElementById("chatForm");
@@ -1298,39 +1277,127 @@ _HTML_PAGE = """<!DOCTYPE html>
         .replace(/'/g, "&#39;");
     }
 
-    function buildCitationHtml(cid, citeMap, labelText) {
-      const c = citeMap[String(cid)];
-      if (!c) return `[${cid}]`;
-      const label = labelText || `[${cid}]`;
-      return (
-        `<span class="cite-pill" tabindex="0">${escapeHtml(label)}` +
-        `<span class="cite-popover">` +
-        `<div class="cite-pop-title">[${cid}] ${escapeHtml(c.title || "Source")}</div>` +
-        `<div class="cite-pop-desc">${escapeHtml(c.description || "")}</div>` +
-        `<div class="cite-pop-obj">${escapeHtml(c.source_object || "")}</div>` +
-        `<pre class="cite-pop-truth">${escapeHtml(c.source_truth || "")}</pre>` +
-        `</span></span>`
-      );
+    function registerCitationMap(citations) {
+      if (!Array.isArray(citations) || !citations.length) return null;
+      const prefix = `m${++citeCounter}`;
+      const map = {};
+      citations.forEach((c) => {
+        if (c && c.id != null) {
+          const fullKey = `${prefix}:${c.id}`;
+          citeRegistry[fullKey] = c;
+          map[String(c.id)] = fullKey;
+        }
+      });
+      return map;
+    }
+
+    function wrapCitedTerm(innerHtml, citeKey) {
+      if (!citeKey) return innerHtml;
+      return `<span class="cite-word" tabindex="0" data-cite-key="${escapeHtml(citeKey)}">${innerHtml}</span>`;
+    }
+
+    function showCiteTooltip(el) {
+      const key = el.getAttribute("data-cite-key");
+      const c = key ? citeRegistry[key] : null;
+      if (!c) return;
+      citeTooltipEl.innerHTML =
+        `<div class="cite-pop-title">${escapeHtml(c.title || "Source")}</div>` +
+        (c.description ? `<div class="cite-pop-desc">${escapeHtml(c.description)}</div>` : "") +
+        (c.source_object ? `<div class="cite-pop-obj">${escapeHtml(c.source_object)}</div>` : "") +
+        (c.source_truth ? `<div class="cite-pop-truth">${escapeHtml(c.source_truth)}</div>` : "");
+      citeTooltipEl.classList.remove("hidden");
+
+      const rect = el.getBoundingClientRect();
+      const tipRect = citeTooltipEl.getBoundingClientRect();
+      let left = rect.left;
+      if (left + tipRect.width > window.innerWidth - 14) {
+        left = Math.max(14, window.innerWidth - tipRect.width - 14);
+      }
+      let top = rect.top - tipRect.height - 8;
+      if (top < 12) {
+        top = Math.min(window.innerHeight - tipRect.height - 12, rect.bottom + 8);
+      }
+      citeTooltipEl.style.left = `${left}px`;
+      citeTooltipEl.style.top = `${top}px`;
+    }
+
+    function hideCiteTooltip() {
+      citeTooltipEl.classList.add("hidden");
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target.closest(".cite-word");
+      if (target) showCiteTooltip(target);
+    });
+    document.addEventListener("mouseout", (e) => {
+      const target = e.target.closest(".cite-word");
+      if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) {
+        hideCiteTooltip();
+      }
+    });
+    document.addEventListener("focusin", (e) => {
+      const target = e.target.closest(".cite-word");
+      if (target) showCiteTooltip(target);
+    });
+    document.addEventListener("focusout", (e) => {
+      const target = e.target.closest(".cite-word");
+      if (target) hideCiteTooltip();
+    });
+
+    function formatBasicInline(escapedStr) {
+      return escapedStr
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/==([^=]+)==/g, "<mark>$1</mark>")
+        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>")
+        .replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
     }
 
     function formatInline(str, citeMap = null) {
       let s = escapeHtml(str);
-      s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
-      s = s.replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
+      const citeLinks = [];
       if (citeMap) {
-        s = s.replace(/\\[(\\d+)\\]/g, (m, num) => buildCitationHtml(num, citeMap));
+        // 1. Handle grouped "[LEASE-5001 (cite: 9), LEASE-5002 (cite: 5)]" lists
+        s = s.replace(/\\[([^\\]]*?\\(cite:\\s*\\d+\\)[^\\]]*)\\]/g, (m, inner) => {
+          return inner.replace(/([^,;]+?)\\s*\\(cite:\\s*(\\d+)\\)/g, (m2, phrase, num) => {
+            const lead = (phrase.match(/^\\s*/) || [""])[0];
+            const cleanPhrase = phrase.trim();
+            const key = citeMap[String(num)];
+            if (!key) return lead + cleanPhrase;
+            const tok = `@@CITE_${citeLinks.length}@@`;
+            citeLinks.push({ tok, phrase: cleanPhrase, key });
+            return lead + tok;
+          });
+        });
+        // 2. Handle "[phrase](cite: N)" with optional space after "cite:"
+        s = s.replace(/\\[([^\\]]+)\\]\\(cite:\\s*(\\d+)\\)/g, (m, phrase, num) => {
+          const key = citeMap[String(num)];
+          if (!key) return phrase;
+          const tok = `@@CITE_${citeLinks.length}@@`;
+          citeLinks.push({ tok, phrase, key });
+          return tok;
+        });
       }
+      s = formatBasicInline(s);
+      for (const item of citeLinks) {
+        s = s.replace(item.tok, wrapCitedTerm(formatBasicInline(item.phrase), item.key));
+      }
+      if (citeMap) {
+        // 3. Attach dotted hover underline to the preceding phrase/bold/code/word for "[1]", "[1, 2]", or "(cite: 1)"
+        s = s.replace(
+          /((?:<strong>[^<]+<\\/strong>|<code>[^<]+<\\/code>|&quot;[^&]+&quot;|\\([^)]+\\)|[A-Za-z0-9$€£¥.,:%/_-]+))\\s*(?:\\[(\\d+)(?:\\s*,\\s*\\d+)*\\](?:\\s*\\[\\d+(?:\\s*,\\s*\\d+)*\\])*|\\(cite:\\s*(\\d+)\\)(?:\\s*\\(cite:\\s*\\d+\\))*)/g,
+          (m, term, num1, num2) => {
+            const key = citeMap[String(num1 || num2)];
+            return key ? wrapCitedTerm(term, key) : term;
+          }
+        );
+      }
+      // Always strip any stray raw citation markers so literal "[1]" or "(cite: 1)" never leaks
+      s = s.replace(/\\s*(?:\\[(\\d+)(?:\\s*,\\s*\\d+)*\\]|\\(cite:\\s*(\\d+)\\))/g, "");
       return s;
     }
 
     function renderMarkdown(mdText, citations = null) {
-      const citeMap = {};
-      if (Array.isArray(citations)) {
-        citations.forEach((c) => {
-          if (c && c.id != null) citeMap[String(c.id)] = c;
-        });
-      }
+      const citeMap = registerCitationMap(citations);
       const text = String(mdText || "").replace(/\\r\\n/g, "\\n");
       const lines = text.split("\\n");
       const out = [];
@@ -1392,10 +1459,10 @@ _HTML_PAGE = """<!DOCTYPE html>
           continue;
         }
 
-        if (/^>\\s?/.test(line)) {
+        if (/^\\s*>\\s?/.test(line)) {
           const bq = [];
-          while (i < lines.length && /^>\\s?/.test(lines[i])) {
-            bq.push(formatInline(lines[i].replace(/^>\\s?/, ""), citeMap));
+          while (i < lines.length && /^\\s*>\\s?/.test(lines[i])) {
+            bq.push(formatInline(lines[i].replace(/^\\s*>\\s?/, ""), citeMap));
             i++;
           }
           out.push(`<blockquote>${bq.join("<br>")}</blockquote>`);
@@ -1405,10 +1472,13 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^\\s*[-*•]\\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\\s*[-*•]\\s+/.test(lines[i])) {
-            items.push(`<li>${formatInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""), citeMap)}</li>`);
+            const rawItem = lines[i].replace(/^\\s*[-*•]\\s+/, "").trim();
+            if (rawItem) {
+              items.push(`<li>${formatInline(rawItem, citeMap)}</li>`);
+            }
             i++;
           }
-          out.push(`<ul>${items.join("")}</ul>`);
+          if (items.length) out.push(`<ul>${items.join("")}</ul>`);
           continue;
         }
 
@@ -1431,7 +1501,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         while (
           i < lines.length &&
           lines[i].trim() !== "" &&
-          !/^(#{1,4}\\s+|>\\s?|```|\\s*[-*•]\\s+|\\s*\\d+\\.\\s+|\\s*([-*_]){3,}\\s*$)/.test(lines[i])
+          !/^(\\s*#{1,4}\\s+|\\s*>\\s?|```|\\s*[-*•]\\s+|\\s*\\d+\\.\\s+|\\s*([-*_]){3,}\\s*$)/.test(lines[i])
         ) {
           if (
             lines[i].includes("|") &&
@@ -1496,23 +1566,6 @@ _HTML_PAGE = """<!DOCTYPE html>
       }
       wrap.appendChild(body);
 
-      if (metaObj && Array.isArray(metaObj.citations) && metaObj.citations.length) {
-        const citeMap = {};
-        metaObj.citations.forEach((c) => { if (c && c.id != null) citeMap[String(c.id)] = c; });
-        const sourcesStrip = document.createElement("div");
-        sourcesStrip.className = "sources-strip";
-        const lbl = document.createElement("span");
-        lbl.className = "strip-label";
-        lbl.textContent = "Citations (hover to inspect):";
-        sourcesStrip.appendChild(lbl);
-        metaObj.citations.forEach((c) => {
-          const holder = document.createElement("span");
-          holder.innerHTML = buildCitationHtml(c.id, citeMap, `[${c.id}] ${c.title || "Source"}`);
-          sourcesStrip.appendChild(holder.firstChild);
-        });
-        wrap.appendChild(sourcesStrip);
-      }
-
       if (metaObj) {
         const meta = document.createElement("div");
         meta.className = "meta";
@@ -1526,12 +1579,13 @@ _HTML_PAGE = """<!DOCTYPE html>
         st.textContent = stVal;
         badges.appendChild(st);
 
-        if (Array.isArray(metaObj.semantic_views_used) && metaObj.semantic_views_used.length) {
-          const sem = document.createElement("span");
-          sem.className = "badge sem";
-          sem.textContent = `Semantics: ${metaObj.semantic_views_used.join(", ")}`;
-          badges.appendChild(sem);
-        }
+        const sem = document.createElement("span");
+        const hasSem = Array.isArray(metaObj.semantic_views_used) && metaObj.semantic_views_used.length > 0;
+        sem.className = "badge " + (hasSem ? "sem" : "");
+        sem.textContent = hasSem
+          ? `Semantics: ${metaObj.semantic_views_used.join(", ")}`
+          : "Semantics: None (Lease Search / Metadata)";
+        badges.appendChild(sem);
         if (metaObj.freshness_status) {
           const fr = document.createElement("span");
           const frUpper = String(metaObj.freshness_status).toUpperCase();

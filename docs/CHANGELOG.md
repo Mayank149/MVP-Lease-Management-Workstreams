@@ -75,3 +75,7 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Reused a single `httpx.Client` across Groq tool-calling rounds and preserved `prior_tool_results` on mid-turn Gemini → Groq fallback so already-executed Snowflake queries are not repeated.
 5. **Human-Readable Data Age in Freshness Badge (`local_trial_agent.py`, `web_trial_agent.py`)**
    - Updated the Freshness badge and `GOVERNANCE.ANSWER_LOG.FRESHNESS_STATUS` to show human-readable ingestion age in brackets (e.g., `STALE_INGESTION (2d old)`, `AGING_INGESTION (4h old)`, `FRESH_INGESTION (5m old)`), color-coded by status.
+6. **Live Streaming Progress, Confidence Score & Clean Word-Underline Citations (`local_trial_agent.py`, `web_trial_agent.py`)**
+   - Added `POST /api/ask/stream` (`application/x-ndjson`) and a live background-activity progress card with elapsed timer and per-step status (`connecting`, `llm_thinking`, `tool_call`, `llm_fallback`, `logging`).
+   - Added deterministic evidence-based `confidence_score` (`0–100%`, `HIGH`/`MEDIUM`/`LOW`) and `.confidence-footer` at the bottom of each answer block.
+   - Added Rule 9 (`Tidy, ChatGPT-Style Presentation`), calm typography/highlights, always-visible `Semantics:` badge, and a shared floating `#citeTooltip` triggered by dotted-underlined `.cite-word` phrases (replacing inline `[1]`/`(cite: N)` markers and black `<pre>` popovers).
