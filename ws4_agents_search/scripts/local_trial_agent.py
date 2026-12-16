@@ -776,8 +776,10 @@ def _call_gemini_with_retry(
     contents: list[types.Content],
     config: types.GenerateContentConfig,
     max_retries: int = 2,
+    has_fallback: bool = False,
+    on_progress: ProgressCallback | None = None,
 ) -> Any:
-    """Call Gemini generate_content with automatic backoff on 429 rate-limit responses."""
+    """Call Gemini generate_content; fail fast when Groq fallback is available or quota is exhausted."""
     for attempt in range(max_retries + 1):
         try:
             return client.models.generate_content(
@@ -788,12 +790,14 @@ def _call_gemini_with_retry(
         except Exception as exc:
             err_str = str(exc)
             is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
-            if not is_rate_limit or attempt >= max_retries:
+            is_hard_quota = "exceeded your current quota" in err_str.lower() or "limit: 0" in err_str.lower()
+            if not is_rate_limit or has_fallback or is_hard_quota or attempt >= max_retries:
                 raise
             m = re.search(r"retry in ([0-9.]+)s", err_str, re.IGNORECASE) or re.search(
                 r"retryDelay['\"]?:\s*['\"]([0-9.]+)s", err_str
             )
             wait_s = min(float(m.group(1)) + 1.0, 30.0) if m else (10.0 * (attempt + 1))
+            _emit_progress(on_progress, "llm_wait", f"Gemini rate limit — retrying in {wait_s:.1f}s...")
             time.sleep(wait_s)
 
 
@@ -805,6 +809,7 @@ def _run_gemini_loop(
     toolbox: SnowflakeAgentToolbox,
     gathered_tools: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
+    has_fallback: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     contents: list[types.Content] = []
     for turn in history if isinstance(history, list) else []:
@@ -830,6 +835,8 @@ def _run_gemini_loop(
                 tools=_build_gemini_tools(),
                 temperature=0.1,
             ),
+            has_fallback=has_fallback,
+            on_progress=on_progress,
         )
         cand = resp.candidates[0]
         fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
@@ -873,6 +880,8 @@ def _run_gemini_loop(
                 system_instruction=_SYSTEM_INSTRUCTION,
                 temperature=0.1,
             ),
+            has_fallback=has_fallback,
+            on_progress=on_progress,
         )
         answer_text = final_resp.text or ""
         _add_token_usage(token_usage, *_extract_gemini_usage(final_resp, contents, answer_text))
@@ -1103,6 +1112,7 @@ def run_turn(
                 toolbox,
                 gathered_tools,
                 on_progress=on_progress,
+                has_fallback=bool(eff_groq_key),
             )
             if not answer_text.strip():
                 raise RuntimeError("Gemini returned an empty response.")
