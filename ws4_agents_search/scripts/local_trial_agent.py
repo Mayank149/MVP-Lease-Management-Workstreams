@@ -306,6 +306,12 @@ class SnowflakeAgentToolbox:
             "CALL WORKPLACE_DEV.AI.SP_GET_DATA_FRESHNESS(%s)",
             (dataset_filter,),
         )
+        # If an unsupported filter (e.g. a lease ID) matched 0 datasets, fall back to ALL so real status + age are preserved
+        if isinstance(res, dict) and not (res.get("datasets") or []) and str(dataset_filter or "ALL").strip().upper() != "ALL":
+            res = self._call_json_proc(
+                "CALL WORKPLACE_DEV.AI.SP_GET_DATA_FRESHNESS(%s)",
+                ("ALL",),
+            )
         self.last_freshness = res
         if record_lineage:
             norm_filter = str(dataset_filter or "ALL").strip().upper().replace("'", "''")
@@ -1209,8 +1215,8 @@ def run_turn(
                     ages.append(max(0.0, float(age_raw)))
                 except (TypeError, ValueError):
                     pass
-        status_label = ", ".join(sorted(statuses)) if statuses else "CHECKED"
-        if ages:
+        status_label = ", ".join(sorted(statuses)) if statuses else None
+        if status_label and ages:
             avg_age = sum(ages) / len(ages)
             if avg_age < 1:
                 age_label = "<1m old"

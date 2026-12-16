@@ -2073,14 +2073,13 @@ _HTML_PAGE = """<!DOCTYPE html>
         st.textContent = stVal;
         badges.appendChild(st);
 
-        const sem = document.createElement("span");
-        const hasSem = Array.isArray(metaObj.semantic_views_used) && metaObj.semantic_views_used.length > 0;
-        sem.className = "badge " + (hasSem ? "sem" : "");
-        sem.textContent = hasSem
-          ? `Semantics: ${metaObj.semantic_views_used.join(", ")}`
-          : "Semantics: None (Lease Search / Metadata)";
-        badges.appendChild(sem);
-        if (metaObj.freshness_status) {
+        if (Array.isArray(metaObj.semantic_views_used) && metaObj.semantic_views_used.length) {
+          const sem = document.createElement("span");
+          sem.className = "badge sem";
+          sem.textContent = `Semantics: ${metaObj.semantic_views_used.join(", ")}`;
+          badges.appendChild(sem);
+        }
+        if (metaObj.freshness_status && String(metaObj.freshness_status).trim().toUpperCase() !== "CHECKED") {
           const fr = document.createElement("span");
           const frUpper = String(metaObj.freshness_status).toUpperCase();
           let frCls = "";
