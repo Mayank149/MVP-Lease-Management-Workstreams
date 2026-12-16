@@ -2025,6 +2025,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         timerEl.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
       }, 100);
 
+      const MAX_VISIBLE_STEPS = 3;
       let activeStepEl = null;
       return {
         update(stage, message) {
@@ -2042,6 +2043,9 @@ _HTML_PAGE = """<!DOCTYPE html>
           row.className = `progress-step ${isWarn ? "warn" : "active"}`;
           row.innerHTML = `<span class="step-icon">${isWarn ? "!" : "●"}</span><span>${escapeHtml(message)}</span>`;
           stepsEl.appendChild(row);
+          while (stepsEl.children.length > MAX_VISIBLE_STEPS) {
+            stepsEl.removeChild(stepsEl.firstElementChild);
+          }
           activeStepEl = row;
           messagesEl.scrollTop = messagesEl.scrollHeight;
         },
