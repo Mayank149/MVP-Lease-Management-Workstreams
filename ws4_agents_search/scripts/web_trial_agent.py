@@ -35,6 +35,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from local_trial_agent import connect_snowflake, list_role_statuses, run_turn  # noqa: E402
+from sql_lineage import enrich_lineage_with_snowflake, parse_sql_lineage  # noqa: E402
 
 load_dotenv(_SCRIPTS_DIR.parent / ".env", override=True)
 load_dotenv(override=True)
@@ -57,6 +58,14 @@ class FeedbackRequest(BaseModel):
     category: str = "USER_UI"
     comment: str | None = None
     role: str | None = None
+
+
+class LineageRequest(BaseModel):
+    sql: str = Field(..., min_length=1, max_length=20000)
+    role: str | None = None
+    columns: list[str] | None = None
+    row_count: int | None = None
+    query_id: str | None = None
 
 
 def _get_llm_config() -> tuple[genai.Client | None, str, str, str]:
@@ -207,6 +216,35 @@ def submit_feedback(req: FeedbackRequest) -> dict[str, Any]:
     finally:
         if conn is not None:
             conn.close()
+
+
+@app.post("/api/lineage")
+def get_sql_lineage(req: LineageRequest) -> dict[str, Any]:
+    """Parse an actual SQL query and enrich it with live Snowflake catalog & Semantic View metadata."""
+    try:
+        lineage = parse_sql_lineage(req.sql)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    conn = None
+    try:
+        if os.getenv("SNOWFLAKE_ACCOUNT") and os.getenv("SNOWFLAKE_USER"):
+            conn = connect_snowflake(req.role or None)
+            lineage = enrich_lineage_with_snowflake(
+                lineage,
+                conn,
+                query_columns=req.columns,
+                row_count=req.row_count,
+                query_id=req.query_id,
+            )
+    except Exception as exc:
+        lineage.setdefault("snowflake_notes", []).append(f"Metadata lookup skipped: {exc}")
+    finally:
+        if conn is not None:
+            conn.close()
+    return lineage
 
 
 def _parse_json_col(val: Any) -> Any:
@@ -693,6 +731,31 @@ _HTML_PAGE = """<!DOCTYPE html>
       color: var(--muted);
       font-weight: 600;
     }
+    .msg-header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+    .lineage-eye-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 24px;
+      padding: 0;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: #7dd3fc;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .lineage-eye-btn:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #e0f2fe;
+    }
     /* Live Background Activity Indicator */
     .progress-box {
       display: flex;
@@ -1170,6 +1233,355 @@ _HTML_PAGE = """<!DOCTYPE html>
       font-weight: 700;
       margin-bottom: 6px;
     }
+
+    /* SQL Lineage Modal */
+    .lineage-modal {
+      width: min(1160px, 96vw);
+      max-height: 90vh;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .lineage-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .lineage-tabs, .lineage-zoom-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .lineage-tab, .zoom-btn {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .lineage-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #bae6fd;
+    }
+    .zoom-val {
+      font-size: 11.5px;
+      color: var(--text);
+      min-width: 42px;
+      text-align: center;
+      font-weight: 600;
+    }
+    .lineage-viewport {
+      position: relative;
+      padding: 22px 24px;
+      border-radius: 10px;
+      background:
+        radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.05), transparent 45%),
+        radial-gradient(circle at 85% 80%, rgba(34, 197, 94, 0.05), transparent 45%),
+        #081020;
+      border: 1px solid var(--border);
+      overflow: auto;
+      max-height: 460px;
+    }
+    .lineage-canvas {
+      position: relative;
+      display: inline-block;
+      min-width: 100%;
+      transform-origin: top left;
+    }
+    .lineage-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 3;
+      overflow: hidden;
+    }
+    .lineage-edge {
+      fill: none;
+      stroke: rgba(148, 163, 184, 0.42);
+      stroke-width: 1.6;
+      transition: stroke 0.15s, stroke-width 0.15s, opacity 0.15s;
+    }
+    .lineage-edge.active {
+      stroke: #38bdf8;
+      stroke-width: 2.3;
+    }
+    .lineage-edge.dim {
+      opacity: 0.18;
+    }
+    .lineage-edge.col-flow {
+      fill: none;
+      stroke: #22c55e;
+      stroke-width: 2.4;
+    }
+    .lineage-grid {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(220px, 1fr));
+      gap: 64px;
+      align-items: start;
+      min-width: 800px;
+    }
+    .lineage-grid.cols-4 {
+      grid-template-columns: repeat(4, minmax(205px, 1fr));
+      gap: 56px;
+      min-width: 1010px;
+    }
+    .lineage-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .lineage-col-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border);
+    }
+    .lineage-node {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+    }
+    .lineage-node.proc {
+      background: rgba(129, 140, 248, 0.09);
+      border-color: rgba(129, 140, 248, 0.36);
+    }
+    .lineage-node:hover, .lineage-node.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+    .schema-card {
+      padding: 0;
+      overflow: hidden;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #0d1629;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .schema-card.source {
+      border-color: rgba(56, 189, 248, 0.38);
+    }
+    .schema-card.inter {
+      border-color: rgba(45, 212, 191, 0.42);
+    }
+    .schema-card.target {
+      border-color: rgba(34, 197, 94, 0.46);
+    }
+    .schema-card.selected, .schema-card:hover {
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+    }
+    .schema-card.target.selected, .schema-card.target:hover {
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.5);
+    }
+    .schema-head {
+      padding: 8px 11px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .schema-card.source .schema-head { background: rgba(56, 189, 248, 0.11); }
+    .schema-card.inter  .schema-head { background: rgba(45, 212, 191, 0.11); }
+    .schema-card.target .schema-head { background: rgba(34, 197, 94, 0.12); }
+    .schema-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: #f8fafc;
+      word-break: break-word;
+      line-height: 1.3;
+    }
+    .schema-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #cbd5e1;
+    }
+    .schema-subband {
+      padding: 3px 11px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      background: rgba(15, 23, 42, 0.72);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .schema-cols {
+      display: flex;
+      flex-direction: column;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .schema-col {
+      padding: 5px 10px;
+      height: 28px;
+      font-size: 11.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #cbd5e1;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      transition: background 0.1s, color 0.1s;
+    }
+    .schema-col:first-child { border-top: none; }
+    .schema-col:hover {
+      background: rgba(56, 189, 248, 0.1);
+      color: #f8fafc;
+    }
+    .schema-col-label {
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1.5px solid transparent;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .schema-col.col-active {
+      background: rgba(34, 197, 94, 0.12);
+      color: #dcfce7;
+    }
+    .schema-col.col-active .schema-col-label {
+      border-color: #22c55e;
+      background: rgba(34, 197, 94, 0.16);
+      color: #86efac;
+    }
+    .col-meta-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .col-type-tag {
+      font-size: 9.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #64748b;
+      max-width: 82px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .schema-col.col-active .col-type-tag {
+      color: #86efac;
+      opacity: 0.85;
+    }
+    .col-fx-badge {
+      font-size: 9.5px;
+      font-family: system-ui, sans-serif;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #86efac;
+      flex-shrink: 0;
+    }
+    .schema-foot {
+      padding: 5px 10px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      background: rgba(15, 23, 42, 0.5);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+    .lineage-formula-banner {
+      min-height: 54px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: rgba(34, 197, 94, 0.08);
+      border: 1px solid rgba(34, 197, 94, 0.34);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .lineage-formula-expr {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #4ade80;
+      word-break: break-word;
+    }
+    .lineage-formula-meta {
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .ln-title {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: #f8fafc;
+      word-break: break-word;
+      margin-bottom: 5px;
+    }
+    .ln-sub {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .ln-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .ln-pill {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #7dd3fc;
+      font-weight: 600;
+    }
+    .ln-pill.op {
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.3);
+      color: #fcd34d;
+    }
+    .lineage-inspector {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #0a1120;
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -1279,6 +1691,20 @@ _HTML_PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Centered SQL Lineage Graph Modal -->
+  <div id="lineageModalBackdrop" class="modal-backdrop hidden">
+    <div class="lineage-modal" role="dialog" aria-modal="true" aria-labelledby="lineageModalTitle">
+      <div class="modal-head">
+        <div>
+          <h3 id="lineageModalTitle">SQL Query Lineage</h3>
+          <div id="lineageModalSub" class="drawer-sub">SOURCE TABLES &rarr; QUERY / TRANSFORMATIONS &rarr; OUTPUT</div>
+        </div>
+        <button type="button" id="closeLineageModalBtn" style="padding:5px 10px;font-size:12px;">Close</button>
+      </div>
+      <div class="modal-body" id="lineageModalBody"></div>
+    </div>
+  </div>
+
   <script>
     const AUDIT_ALLOWED = new Set(["ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"]);
     let currentThreadId = null;
@@ -1303,6 +1729,9 @@ _HTML_PAGE = """<!DOCTYPE html>
     const traceList = document.getElementById("traceList");
     const auditModalBackdrop = document.getElementById("auditModalBackdrop");
     const modalBody = document.getElementById("modalBody");
+    const lineageModalBackdrop = document.getElementById("lineageModalBackdrop");
+    const lineageModalBody = document.getElementById("lineageModalBody");
+    const lineageModalSub = document.getElementById("lineageModalSub");
 
     function escapeHtml(str) {
       return String(str)
@@ -1484,6 +1913,37 @@ _HTML_PAGE = """<!DOCTYPE html>
       );
     }
 
+    function extractSqlCandidates(text, metaObj) {
+      const list = [];
+      const seen = new Set();
+      const pushSql = (sql, qid = null, rowCount = null, columns = null) => {
+        const clean = String(sql || "").trim();
+        if (!clean) return;
+        const norm = clean.replace(/\\s+/g, " ").toUpperCase();
+        if (seen.has(norm)) return;
+        seen.add(norm);
+        list.push({ sql: clean, query_id: qid, row_count: rowCount, columns: columns });
+      };
+
+      if (metaObj && Array.isArray(metaObj.sql_queries)) {
+        for (const item of metaObj.sql_queries) {
+          if (item && item.sql) {
+            pushSql(item.sql, item.query_id || null, item.row_count ?? null, item.columns || null);
+          }
+        }
+      }
+
+      const fenceRe = /```(?:sql|snowflake)?\\s*([\\s\\S]*?)```/gi;
+      let m;
+      while ((m = fenceRe.exec(String(text || ""))) !== null) {
+        const body = String(m[1] || "").trim();
+        if (/^(?:SELECT|WITH|INSERT|MERGE|CREATE|UPDATE|DELETE)\\b/i.test(body)) {
+          pushSql(body);
+        }
+      }
+      return list;
+    }
+
     function appendMessage(role, text, metaObj = null) {
       const wrap = document.createElement("div");
       wrap.className = `msg ${role}`;
@@ -1495,10 +1955,29 @@ _HTML_PAGE = """<!DOCTYPE html>
       sender.textContent = role === "user" ? "You" : "Assistant";
       header.appendChild(sender);
 
+      const headerRight = document.createElement("div");
+      headerRight.className = "msg-header-right";
+
       const activeRoleChip = document.createElement("span");
       activeRoleChip.className = "role-chip";
       activeRoleChip.textContent = (metaObj && metaObj.role) || roleSelect.value || "ROLE_WS4_AGENTS";
-      header.appendChild(activeRoleChip);
+      headerRight.appendChild(activeRoleChip);
+
+      if (role === "assistant") {
+        const sqlItems = extractSqlCandidates(text, metaObj);
+        if (sqlItems.length > 0) {
+          const eyeBtn = document.createElement("button");
+          eyeBtn.type = "button";
+          eyeBtn.className = "lineage-eye-btn";
+          eyeBtn.title = "View SQL Query Lineage";
+          eyeBtn.setAttribute("aria-label", "View SQL Query Lineage");
+          eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+          eyeBtn.onclick = () => openLineageModal(sqlItems);
+          headerRight.appendChild(eyeBtn);
+        }
+      }
+
+      header.appendChild(headerRight);
       wrap.appendChild(header);
 
       const body = document.createElement("div");
@@ -2235,14 +2714,519 @@ _HTML_PAGE = """<!DOCTYPE html>
     drawerBackdrop.onclick = closeDrawers;
     document.getElementById("refreshTracesBtn").onclick = loadTraces;
     document.getElementById("refreshFeedbackBtn").onclick = loadFeedbacks;
+    function closeLineageModal() {
+      lineageModalBackdrop.classList.add("hidden");
+    }
+
+    function drawLineageEdges(canvasEl, svgEl, edgePairs, colEdges = [], selectedNodeId = null, zoom = 1) {
+      if (!canvasEl || !svgEl) return;
+      const canvasRect = canvasEl.getBoundingClientRect();
+      const w = Math.max(1, canvasEl.offsetWidth);
+      const h = Math.max(1, canvasEl.offsetHeight);
+      svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      svgEl.innerHTML = `
+        <defs>
+          <marker id="arrowNorm" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="rgba(148, 163, 184, 0.65)"></path>
+          </marker>
+          <marker id="arrowActive" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#38bdf8"></path>
+          </marker>
+          <marker id="arrowCol" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#22c55e"></path>
+          </marker>
+        </defs>
+      `;
+
+      const nodeMap = new Map();
+      canvasEl.querySelectorAll("[data-node-id]").forEach((el) => nodeMap.set(el.dataset.nodeId, el));
+      const colMap = new Map();
+      canvasEl.querySelectorAll("[data-col-id]").forEach((el) => colMap.set(el.dataset.colId, el));
+
+      for (const pair of edgePairs) {
+        const fromEl = nodeMap.get(pair.from);
+        const toEl = nodeMap.get(pair.to);
+        if (!fromEl || !toEl) continue;
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const x1 = (r1.right - canvasRect.left) / zoom;
+        const y1 = (r1.top + r1.height / 2 - canvasRect.top) / zoom;
+        const x2 = (r2.left - canvasRect.left) / zoom;
+        const y2 = (r2.top + r2.height / 2 - canvasRect.top) / zoom;
+        const dx = Math.max(24, (x2 - x1) * 0.48);
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+        let cls = "lineage-edge";
+        let isAct = false;
+        if (selectedNodeId) {
+          isAct = (pair.from === selectedNodeId || pair.to === selectedNodeId);
+          cls += isAct ? " active" : " dim";
+        } else if (colEdges.length) {
+          cls += " dim";
+        }
+        path.setAttribute("class", cls);
+        path.setAttribute("marker-end", isAct ? "url(#arrowActive)" : "url(#arrowNorm)");
+        svgEl.appendChild(path);
+      }
+
+      for (const cp of colEdges) {
+        const fromEl = colMap.get(cp.from);
+        const toEl = colMap.get(cp.to);
+        if (!fromEl || !toEl) continue;
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const x1 = (r1.right - canvasRect.left) / zoom;
+        const y1 = (r1.top + r1.height / 2 - canvasRect.top) / zoom;
+        const x2 = (r2.left - canvasRect.left) / zoom;
+        const y2 = (r2.top + r2.height / 2 - canvasRect.top) / zoom;
+        const dx = Math.max(36, (x2 - x1) * 0.46);
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+        path.setAttribute("class", "lineage-edge col-flow");
+        path.setAttribute("marker-end", "url(#arrowCol)");
+        svgEl.appendChild(path);
+      }
+    }
+
+    function renderLineageContent(lineage, sqlMeta) {
+      const sources = Array.isArray(lineage.source_tables) ? lineage.source_tables : [];
+      const transforms = Array.isArray(lineage.transformations) ? lineage.transformations : [];
+      const intermediates = Array.isArray(lineage.intermediate_tables) ? lineage.intermediate_tables : [];
+      const colLineage = Array.isArray(lineage.column_lineage) ? lineage.column_lineage : [];
+      const output = lineage.output || { id: "out-0", kind: "QUERY_OUTPUT", label: "Query Result Set", columns: [], column_items: [] };
+      const hasInter = intermediates.length > 0;
+
+      const stageHeader = hasInter
+        ? "Source Tables -> Query Processing -> Intermediate Tables -> Final Output"
+        : "Source Tables -> Query Processing -> Final Output";
+      const sfTag = lineage.snowflake_verified ? " · Snowflake Verified" : "";
+      lineageModalSub.textContent = `${lineage.statement_type || "SELECT"} · ${stageHeader}${sfTag}`;
+
+      const nodeDetails = {};
+      const edgePairs = Array.isArray(lineage.edges) && lineage.edges.length ? lineage.edges : [];
+
+      const renderColRows = (tableId, items, showFx = false) => {
+        if (!items || !items.length) {
+          return '<div class="schema-col"><span class="schema-col-label">*</span></div>';
+        }
+        return items.map((item) => {
+          const cname = typeof item === "string" ? item : item.name;
+          const dtype = typeof item === "object" && item.type ? item.type : "";
+          const isDerived = typeof item === "object" && item.is_derived;
+          const cid = `${tableId}::${String(cname).toUpperCase()}`;
+          return `
+            <div class="schema-col" data-col-id="${escapeHtml(cid)}" data-col-name="${escapeHtml(cname)}" data-table-id="${escapeHtml(tableId)}" title="${escapeHtml(cname + (dtype ? " · " + dtype : ""))}">
+              <span class="schema-col-label">${escapeHtml(cname)}</span>
+              <span class="col-meta-right">
+                ${dtype ? `<span class="col-type-tag">${escapeHtml(dtype)}</span>` : ""}
+                ${showFx && isDerived ? '<span class="col-fx-badge">fx</span>' : ""}
+              </span>
+            </div>
+          `;
+        }).join("");
+      };
+
+      const srcHtml = sources.length
+        ? sources.map((t, idx) => {
+            const nid = t.id || `src-${idx}`;
+            const displayName = t.resolved_name || t.name || "";
+            const shortName = String(displayName).split(".").slice(-2).join(".");
+            const aliases = Array.isArray(t.aliases) && t.aliases.length ? ` (${t.aliases.join(", ")})` : "";
+            const usagePills = (t.usage || []).map((u) => `<span class="ln-pill">${escapeHtml(u)}</span>`).join("");
+            const colItems = Array.isArray(t.column_items) && t.column_items.length
+              ? t.column_items
+              : (t.columns || []).map((c) => ({ name: c, type: "", is_derived: false }));
+            const badge = t.snowflake_object_type
+              ? String(t.snowflake_object_type).replace("_", " ")
+              : (t.object_type === "SEMANTIC_VIEW" ? "SEMANTIC VIEW" : "TABLE");
+            const subRight = t.row_count != null
+              ? `${colItems.length} cols · ${t.row_count} rows`
+              : `${colItems.length || "*"} cols`;
+            nodeDetails[nid] = {
+              title: `${displayName}${aliases}`,
+              type: badge,
+              rows: [
+                ["How Used in SQL", (t.usage || []).join(", ") || "FROM"],
+                ...(t.row_count != null ? [["Live Snowflake Rows", String(t.row_count)]] : []),
+                ...(t.target_lag ? [["Dynamic Table Lag", t.target_lag]] : []),
+                ...(t.base_tables && t.base_tables.length ? [["Snowflake Base Tables", t.base_tables.join(", ")]] : []),
+                ...(t.upstream_objects && t.upstream_objects.length ? [["Upstream Snowflake Objects", t.upstream_objects.join(", ")]] : []),
+                ...(t.relationships && t.relationships.length ? [["Semantic Relationships", t.relationships.join(" | ")]] : []),
+                ["Verified Columns", colItems.map((c) => c.type ? `${c.name} (${c.type})` : c.name).join(", ") || "*"],
+                ...(t.join_conditions && t.join_conditions.length ? [["Join Condition", t.join_conditions.join(" | ")]] : []),
+              ],
+            };
+            return `
+              <div class="schema-card source" data-node-id="${nid}">
+                <div class="schema-head">
+                  <div class="schema-name" title="${escapeHtml(displayName)}">${escapeHtml(shortName)}${escapeHtml(aliases)}</div>
+                  <span class="schema-badge">${escapeHtml(badge)}</span>
+                </div>
+                <div class="schema-subband"><span>column</span><span>${escapeHtml(subRight)}</span></div>
+                <div class="schema-cols">${renderColRows(nid, colItems, t.object_type === "SEMANTIC_VIEW")}</div>
+                <div class="schema-foot">${usagePills}${t.base_tables && t.base_tables.length ? `<span class="ln-pill op">${t.base_tables.length} base tbls</span>` : ""}</div>
+              </div>
+            `;
+          }).join("")
+        : '<div class="ln-sub">No physical source tables detected.</div>';
+
+      const txNodes = transforms.length
+        ? transforms
+        : [{ id: "proc-0", kind: "PROJECTION", items: [`${lineage.statement_type || "SELECT"} retrieval`] }];
+
+      const txHtml = txNodes.map((tx, idx) => {
+        const nid = tx.id || `proc-${idx}`;
+        const items = Array.isArray(tx.items) ? tx.items : [];
+        const preview = items[0] ? (items[0].length > 56 ? items[0].slice(0, 53) + "..." : items[0]) : "-";
+        nodeDetails[nid] = {
+          title: `Query Processing · ${tx.kind}`,
+          type: "Query Processing",
+          rows: [["Operations", items.join("\\n") || "-"]],
+        };
+        return `
+          <div class="lineage-node proc" data-node-id="${nid}">
+            <div class="ln-title">${escapeHtml(tx.kind)}</div>
+            <div class="ln-sub">${escapeHtml(preview)}${items.length > 1 ? ` (+${items.length - 1})` : ""}</div>
+          </div>
+        `;
+      }).join("");
+
+      const interHtml = intermediates.map((it, idx) => {
+        const nid = it.id || `int-${idx}`;
+        const colItems = Array.isArray(it.column_items) && it.column_items.length
+          ? it.column_items
+          : (it.columns || []).map((c) => ({ name: c, is_derived: false }));
+        nodeDetails[nid] = {
+          title: it.name,
+          type: `Intermediate (${it.kind || "CTE"})`,
+          rows: [
+            ["Built From", (it.source_tables || []).join(", ") || "-"],
+            ["Operations", (it.operations || []).join("\\n") || "Projection"],
+            ["Columns", colItems.map((c) => c.name).join(", ") || "*"],
+          ],
+        };
+        return `
+          <div class="schema-card inter" data-node-id="${nid}">
+            <div class="schema-head">
+              <div class="schema-name">${escapeHtml(it.name)}</div>
+              <span class="schema-badge">${escapeHtml(it.kind || "CTE")}</span>
+            </div>
+            <div class="schema-subband"><span>column</span><span>${colItems.length}</span></div>
+            <div class="schema-cols">${renderColRows(nid, colItems, true)}</div>
+          </div>
+        `;
+      }).join("");
+
+      const outColItems = Array.isArray(output.column_items) && output.column_items.length
+        ? output.column_items
+        : (Array.isArray(output.columns) ? output.columns : []).map((c) => ({ name: c, expression: c, is_derived: false }));
+      const outTitle = output.kind === "TARGET_TABLE" ? output.label : "Query Output";
+      const outBadge = output.kind === "TARGET_TABLE" ? (output.operation || "WRITE") : (output.operation || "RESULT");
+      nodeDetails["out-0"] = {
+        title: outTitle,
+        type: output.kind === "TARGET_TABLE" ? "Final Target Table" : "Final Query Output",
+        rows: [
+          ["Operation", output.operation || "SELECT"],
+          ["Output Columns", outColItems.map((c) => c.name).join(", ") || "*"],
+          ...(sqlMeta && sqlMeta.row_count != null ? [["Rows Returned", String(sqlMeta.row_count)]] : []),
+          ...(sqlMeta && sqlMeta.query_id ? [["Snowflake Query ID", sqlMeta.query_id]] : []),
+        ],
+      };
+
+      const outHtml = `
+        <div class="schema-card target" data-node-id="out-0">
+          <div class="schema-head">
+            <div class="schema-name">${escapeHtml(outTitle)}</div>
+            <span class="schema-badge">${escapeHtml(outBadge)}</span>
+          </div>
+          <div class="schema-subband"><span>column</span><span>${outColItems.length || "*"}</span></div>
+          <div class="schema-cols">${renderColRows("out-0", outColItems, true)}</div>
+        </div>
+      `;
+
+      const container = document.getElementById("lineageGraphArea");
+      container.innerHTML = `
+        <div class="lineage-viewport" id="lineageViewport">
+          <div class="lineage-canvas" id="lineageCanvas">
+            <svg class="lineage-svg" id="lineageSvg"></svg>
+            <div class="lineage-grid ${hasInter ? "cols-4" : ""}">
+              <div class="lineage-col">
+                <div class="lineage-col-title">Source Tables</div>
+                ${srcHtml}
+              </div>
+              <div class="lineage-col">
+                <div class="lineage-col-title">Query Processing</div>
+                ${txHtml}
+              </div>
+              ${hasInter ? `<div class="lineage-col"><div class="lineage-col-title">Intermediate Tables</div>${interHtml}</div>` : ""}
+              <div class="lineage-col">
+                <div class="lineage-col-title">${output.kind === "TARGET_TABLE" ? "Target Table" : "Final Output"}</div>
+                ${outHtml}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="lineage-formula-banner hidden" id="lineageFormulaBanner"></div>
+        <div class="lineage-inspector" id="lineageInspector">
+          <div class="detail-label">Click any table, processing node, or column row above to trace lineage</div>
+          <div class="ln-sub">Green highlights &amp; curved arrows show exact column-level transformations from source to output.</div>
+        </div>
+        <details class="detail-section">
+          <summary class="detail-label" style="cursor:pointer;margin-bottom:0;">Actual SQL Query</summary>
+          <pre style="margin:8px 0 0 0;white-space:pre-wrap;font-size:12px;color:#bae6fd;">${escapeHtml(lineage.sql || "")}</pre>
+        </details>
+      `;
+
+      const canvasEl = document.getElementById("lineageCanvas");
+      const svgEl = document.getElementById("lineageSvg");
+      const formulaEl = document.getElementById("lineageFormulaBanner");
+      const inspectorEl = document.getElementById("lineageInspector");
+      const zoomValEl = document.getElementById("lineageZoomVal");
+
+      // Pick default focus column: first derived metric/expression, else first output column
+      const defaultColEntry = colLineage.find((c) => c.is_derived) || colLineage[0] || null;
+      let selectedColId = defaultColEntry ? `out-0::${String(defaultColEntry.output_col).toUpperCase()}` : null;
+      let selectedNodeId = selectedColId ? null : (sources.length ? (sources[0].id || "src-0") : "out-0");
+      let zoom = 1;
+
+      const buildColFocus = (colId) => {
+        if (!colId || !colLineage.length) return { activeCols: new Set(), colEdges: [], matchedEntries: [] };
+        const matchedEntries = colLineage.filter((entry) => {
+          const outKey = `out-0::${String(entry.output_col).toUpperCase()}`;
+          if (outKey === colId) return true;
+          if ((entry.sources || []).some((s) => `${s.table_id}::${String(s.column).toUpperCase()}` === colId)) return true;
+          if ((entry.intermediates || []).some((it) => `${it.table_id}::${String(it.column).toUpperCase()}` === colId)) return true;
+          return false;
+        });
+        const activeCols = new Set();
+        const colEdges = [];
+        const seenCE = new Set();
+        const pushCE = (a, b) => {
+          const k = `${a}=>${b}`;
+          if (!seenCE.has(k)) {
+            seenCE.add(k);
+            colEdges.push({ from: a, to: b });
+          }
+        };
+        for (const entry of matchedEntries) {
+          const outKey = `out-0::${String(entry.output_col).toUpperCase()}`;
+          activeCols.add(outKey);
+          const srcs = (entry.sources || []).map((s) => `${s.table_id}::${String(s.column).toUpperCase()}`);
+          const ints = (entry.intermediates || []).map((it) => `${it.table_id}::${String(it.column).toUpperCase()}`);
+          srcs.forEach((sk) => activeCols.add(sk));
+          ints.forEach((ik) => activeCols.add(ik));
+          if (ints.length) {
+            for (const sk of srcs) {
+              for (const ik of ints) pushCE(sk, ik);
+            }
+            for (const ik of ints) pushCE(ik, outKey);
+          } else {
+            for (const sk of srcs) pushCE(sk, outKey);
+          }
+        }
+        return { activeCols, colEdges, matchedEntries };
+      };
+
+      let currentColEdges = [];
+
+      // Purely visual hover/selection highlight (NEVER alters layout height or DOM size!)
+      const applyVisualHighlights = (focusColId, focusNodeId) => {
+        const focus = buildColFocus(focusColId);
+        currentColEdges = focus.colEdges;
+
+        canvasEl.querySelectorAll("[data-node-id]").forEach((el) => {
+          el.classList.toggle("selected", el.dataset.nodeId === focusNodeId);
+        });
+        canvasEl.querySelectorAll("[data-col-id]").forEach((el) => {
+          el.classList.toggle("col-active", focus.activeCols.has(el.getAttribute("data-col-id")));
+        });
+
+        drawLineageEdges(canvasEl, svgEl, edgePairs, currentColEdges, focusNodeId, zoom);
+        return focus;
+      };
+
+      // Updates details panels ONLY on initial load or explicit click (zero hover bounce!)
+      const selectAndInspect = (focusColId, focusNodeId) => {
+        const focus = applyVisualHighlights(focusColId, focusNodeId);
+
+        if (focus.matchedEntries.length) {
+          const primary = focus.matchedEntries[0];
+          const srcLabels = (primary.sources || []).map((s) => `${s.table_name.split(".").pop()}.${s.column}`);
+          const typeChip = primary.data_type ? ` · ${primary.data_type}` : "";
+          formulaEl.innerHTML = `
+            <div>
+              <div class="lineage-formula-meta">${primary.is_derived ? "Transformation / Metric Formula" : "Column Mapping"}${escapeHtml(typeChip)} &middot; Output: <strong style="color:#f8fafc;">${escapeHtml(primary.output_col)}</strong></div>
+              <div class="lineage-formula-expr">${escapeHtml(primary.expression)}</div>
+            </div>
+            <div class="lineage-formula-meta">Source: <span style="color:#86efac;">${escapeHtml(srcLabels.join(", ") || "Query expression")}</span></div>
+          `;
+        } else if (focusNodeId && nodeDetails[focusNodeId]) {
+          const info = nodeDetails[focusNodeId];
+          formulaEl.innerHTML = `
+            <div>
+              <div class="lineage-formula-meta">${escapeHtml(info.type)} selected</div>
+              <div class="lineage-formula-expr" style="color:#93c5fd;">${escapeHtml(info.title)}</div>
+            </div>
+            <div class="lineage-formula-meta">Click any column row above to trace its column-level formula</div>
+          `;
+        }
+
+        if (focusNodeId && nodeDetails[focusNodeId]) {
+          const info = nodeDetails[focusNodeId];
+          inspectorEl.innerHTML = `
+            <div class="detail-label">${escapeHtml(info.type)} &middot; ${escapeHtml(info.title)}</div>
+            ${info.rows.map(([k, v]) => `<div style="margin-top:4px;"><strong style="color:#f8fafc;">${escapeHtml(k)}:</strong> <span style="color:#cbd5e1;white-space:pre-wrap;">${escapeHtml(v)}</span></div>`).join("")}
+          `;
+        } else {
+          const primarySrc = sources[0] ? nodeDetails[sources[0].id || "src-0"] : null;
+          const summaryRows = [
+            ...(primarySrc ? primarySrc.rows.filter(([k]) => ["Snowflake Base Tables", "Upstream Snowflake Objects", "Semantic Relationships", "Live Snowflake Rows"].includes(k)) : []),
+            ...(lineage.filters && lineage.filters.length ? [["Filters Applied", lineage.filters.join(" | ")]] : []),
+            ...(lineage.joins && lineage.joins.length ? [["Joins Applied", lineage.joins.map((j) => `${j.join_type} ${j.table} ${j.condition}`).join(" | ")]] : []),
+            ...(sqlMeta && sqlMeta.row_count != null ? [["Rows Returned", String(sqlMeta.row_count)]] : []),
+            ...(sqlMeta && sqlMeta.query_id ? [["Snowflake Query ID", sqlMeta.query_id]] : []),
+          ];
+          inspectorEl.innerHTML = `
+            <div class="detail-label">${lineage.snowflake_verified ? "Snowflake Live Lineage & Query Summary" : "Query Processing Summary"}</div>
+            ${summaryRows.length
+              ? summaryRows.map(([k, v]) => `<div style="margin-top:4px;"><strong style="color:#f8fafc;">${escapeHtml(k)}:</strong> <span style="color:#cbd5e1;white-space:pre-wrap;">${escapeHtml(v)}</span></div>`).join("")
+              : '<div class="ln-sub">Click any source table, processing node, or column row above to inspect its Snowflake metadata.</div>'}
+          `;
+        }
+      };
+
+      const applyZoom = (nextZoom) => {
+        zoom = Math.max(0.6, Math.min(1.5, Math.round(nextZoom * 100) / 100));
+        const baseW = canvasEl.offsetWidth;
+        const baseH = canvasEl.offsetHeight;
+        canvasEl.style.transform = `scale(${zoom})`;
+        canvasEl.style.marginRight = `${Math.max(0, Math.round((zoom - 1) * baseW))}px`;
+        canvasEl.style.marginBottom = `${Math.max(0, Math.round((zoom - 1) * baseH))}px`;
+        if (zoomValEl) zoomValEl.textContent = `${Math.round(zoom * 100)}%`;
+        requestAnimationFrame(() => drawLineageEdges(canvasEl, svgEl, edgePairs, currentColEdges, selectedNodeId, zoom));
+      };
+
+      const zOut = document.getElementById("zoomOutBtn");
+      const zIn = document.getElementById("zoomInBtn");
+      const zReset = document.getElementById("zoomResetBtn");
+      if (zOut) zOut.onclick = () => applyZoom(zoom - 0.15);
+      if (zIn) zIn.onclick = () => applyZoom(zoom + 0.15);
+      if (zReset) zReset.onclick = () => applyZoom(1);
+
+      canvasEl.querySelectorAll("[data-col-id]").forEach((el) => {
+        const cid = el.getAttribute("data-col-id");
+        el.onclick = (ev) => {
+          ev.stopPropagation();
+          selectedColId = cid;
+          selectedNodeId = null;
+          selectAndInspect(selectedColId, null);
+        };
+        el.onmouseenter = () => applyVisualHighlights(cid, null);
+        el.onmouseleave = () => applyVisualHighlights(selectedColId, selectedNodeId);
+      });
+
+      canvasEl.querySelectorAll("[data-node-id]").forEach((el) => {
+        const nid = el.dataset.nodeId;
+        el.onclick = () => {
+          selectedNodeId = nid;
+          selectedColId = null;
+          selectAndInspect(null, selectedNodeId);
+        };
+        if (el.classList.contains("proc")) {
+          el.onmouseenter = () => applyVisualHighlights(null, nid);
+          el.onmouseleave = () => applyVisualHighlights(selectedColId, selectedNodeId);
+        }
+      });
+
+      const colsWrap = canvasEl.querySelectorAll(".schema-cols");
+      colsWrap.forEach((sc) => {
+        sc.onscroll = () => drawLineageEdges(canvasEl, svgEl, edgePairs, currentColEdges, selectedNodeId, zoom);
+      });
+
+      requestAnimationFrame(() => selectAndInspect(selectedColId, selectedNodeId));
+    }
+
+    async function openLineageModal(sqlItems) {
+      lineageModalBody.innerHTML = '<div class="ln-sub">Fetching live Snowflake metadata &amp; lineage...</div>';
+      lineageModalBackdrop.classList.remove("hidden");
+
+      const getTabLabel = (it, idx) => {
+        const m = String(it.sql || "").match(/\\b(?:FROM|JOIN|INTO|UPDATE)\\s+(?:SEMANTIC_VIEW\\s*\\()?\\s*([A-Za-z0-9_."$]+)/i);
+        const obj = m ? m[1].replace(/"/g, "").split(".").pop() : "";
+        return obj ? `Query ${idx + 1} · ${obj}` : `Query ${idx + 1}`;
+      };
+      // Prefer the last analytical domain query over metadata INFORMATION_SCHEMA probes
+      let defaultIdx = sqlItems.length - 1;
+      for (let i = sqlItems.length - 1; i >= 0; i--) {
+        if (!/INFORMATION_SCHEMA/i.test(String(sqlItems[i].sql || ""))) {
+          defaultIdx = i;
+          break;
+        }
+      }
+
+      const tabsHtml = sqlItems.length > 1
+        ? `<div class="lineage-tabs">${sqlItems.map((it, idx) => `<button type="button" class="lineage-tab ${idx === defaultIdx ? "active" : ""}" data-q-idx="${idx}">${escapeHtml(getTabLabel(it, idx))}</button>`).join("")}</div>`
+        : '<div></div>';
+      const zoomHtml = `
+        <div class="lineage-zoom-bar">
+          <button type="button" class="zoom-btn" id="zoomOutBtn" title="Zoom out">-</button>
+          <span class="zoom-val" id="lineageZoomVal">100%</span>
+          <button type="button" class="zoom-btn" id="zoomInBtn" title="Zoom in">+</button>
+          <button type="button" class="zoom-btn" id="zoomResetBtn" title="Reset zoom">Reset</button>
+        </div>
+      `;
+      lineageModalBody.innerHTML = `<div class="lineage-toolbar">${tabsHtml}${zoomHtml}</div><div id="lineageGraphArea" style="display:flex;flex-direction:column;gap:14px;"></div>`;
+
+      const loadIdx = async (idx) => {
+        lineageModalBody.querySelectorAll(".lineage-tab").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.qIdx) === idx);
+        });
+        const item = sqlItems[idx];
+        const area = document.getElementById("lineageGraphArea");
+        if (area) area.innerHTML = '<div class="ln-sub">Querying Snowflake metadata for SQL lineage...</div>';
+        try {
+          const res = await fetch("/api/lineage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              sql: item.sql,
+              role: roleSelect ? roleSelect.value : null,
+              columns: item.columns || null,
+              row_count: item.row_count != null ? item.row_count : null,
+              query_id: item.query_id || null,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            document.getElementById("lineageGraphArea").innerHTML = `<div class="detail-section">Could not parse SQL lineage: ${escapeHtml(data.detail || res.statusText)}</div>`;
+            return;
+          }
+          renderLineageContent(data, item);
+        } catch (err) {
+          document.getElementById("lineageGraphArea").innerHTML = `<div class="detail-section">Failed to load lineage: ${escapeHtml(err.message)}</div>`;
+        }
+      };
+
+      lineageModalBody.querySelectorAll(".lineage-tab").forEach((btn) => {
+        btn.onclick = () => loadIdx(Number(btn.dataset.qIdx));
+      });
+
+      await loadIdx(defaultIdx);
+    }
+
     document.getElementById("closeModalBtn").onclick = closeAuditDetailModal;
+    document.getElementById("closeLineageModalBtn").onclick = closeLineageModal;
     auditModalBackdrop.onclick = (e) => {
       if (e.target === auditModalBackdrop) closeAuditDetailModal();
+    };
+    lineageModalBackdrop.onclick = (e) => {
+      if (e.target === lineageModalBackdrop) closeLineageModal();
     };
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         promptSuggestions.classList.add("hidden");
         closeAuditDetailModal();
+        closeLineageModal();
         closeDrawers();
       }
     });

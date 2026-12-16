@@ -172,6 +172,7 @@ class SnowflakeAgentToolbox:
         self.conn = conn
         self.tools_invoked: list[str] = []
         self.sql_query_ids: list[str] = []
+        self.executed_sql_queries: list[dict[str, Any]] = []
         self.semantic_views_used: set[str] = set()
         self.citations: list[dict[str, Any]] = []
         self.last_freshness: dict[str, Any] | None = None
@@ -225,7 +226,54 @@ class SnowflakeAgentToolbox:
             "CALL WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES(%s, %s, %s, %s, %s)",
             (search_query, lease_number_filter, building_filter, latest_only, result_limit),
         )
+        # Record the governed query executed inside SP_SEARCH_LEASE_CLAUSES for SQL lineage
+        where_parts = ["NULLIF(TRIM(c.CHUNK_TEXT), '') IS NOT NULL"]
+        if lease_number_filter:
+            esc_l = str(lease_number_filter).strip().upper().replace("'", "''")
+            where_parts.append(f"UPPER(TRIM(c.LEASE_NUMBER)) = '{esc_l}'")
+        if latest_only:
+            where_parts.append("c.IS_LATEST_VERSION = TRUE")
+        if building_filter:
+            esc_b = str(building_filter).strip().replace("'", "''")
+            where_parts.append(f"c.BUILDING_EXTRACTED ILIKE '%{esc_b}%'")
+        esc_q = str(search_query or "").strip().replace("'", "''")
+        capped = max(1, min(int(result_limit or 5), 8))
+        clause_sql = (
+            "SELECT\n"
+            "    c.CHUNK_ID,\n"
+            "    c.LEASE_NUMBER,\n"
+            "    c.DOCUMENT_VERSION,\n"
+            "    c.FILE_NAME,\n"
+            "    c.BUILDING_EXTRACTED,\n"
+            "    c.FLOOR_EXTRACTED,\n"
+            "    c.CHUNK_SECTION,\n"
+            "    c.CHUNK_TEXT,\n"
+            "    c.PARSED_AT\n"
+            "FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS AS c\n"
+            f"WHERE {' AND '.join(where_parts)}\n"
+            f"  AND WORKPLACE_DEV.AI.FN_SCORE_LEASE_CHUNK('{esc_q}', c.CHUNK_TEXT, c.CHUNK_SECTION, c.LEASE_NUMBER, c.BUILDING_EXTRACTED, c.FLOOR_EXTRACTED):score::FLOAT > 0\n"
+            "ORDER BY c.PARSED_AT DESC, c.CHUNK_INDEX ASC\n"
+            f"LIMIT {capped}"
+        )
         clause_results = res.get("results") or []
+        self.executed_sql_queries.append(
+            {
+                "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                "sql": clause_sql,
+                "row_count": len(clause_results) if isinstance(clause_results, list) else res.get("returned_chunk_count"),
+                "columns": [
+                    "CHUNK_ID",
+                    "LEASE_NUMBER",
+                    "DOCUMENT_VERSION",
+                    "FILE_NAME",
+                    "BUILDING_EXTRACTED",
+                    "FLOOR_EXTRACTED",
+                    "CHUNK_SECTION",
+                    "CHUNK_TEXT",
+                    "PARSED_AT",
+                ],
+            }
+        )
         self.nonempty_clause_hits += len(clause_results)
         for item in clause_results:
             if isinstance(item, dict):
@@ -245,7 +293,7 @@ class SnowflakeAgentToolbox:
                 item["citation_id"] = cid
         return res
 
-    def data_freshness_check(self, dataset_filter: str = "ALL") -> dict[str, Any]:
+    def data_freshness_check(self, dataset_filter: str = "ALL", record_lineage: bool = True) -> dict[str, Any]:
         """Fetch live dataset timestamps via SP_GET_DATA_FRESHNESS."""
         self.tools_invoked.append("DataFreshnessCheck")
         res = self._call_json_proc(
@@ -253,6 +301,43 @@ class SnowflakeAgentToolbox:
             (dataset_filter,),
         )
         self.last_freshness = res
+        if record_lineage:
+            norm_filter = str(dataset_filter or "ALL").strip().upper().replace("'", "''")
+            where_clause = ""
+            if norm_filter and norm_filter != "ALL":
+                where_clause = f"\nWHERE UPPER(DATASET_NAME) LIKE '%{norm_filter}%'"
+            freshness_sql = (
+                "SELECT\n"
+                "    LAYER,\n"
+                "    DATASET_NAME,\n"
+                "    ROW_COUNT,\n"
+                "    LATEST_BUSINESS_TIMESTAMP_UTC,\n"
+                "    LAST_INGESTED_AT,\n"
+                "    BUSINESS_DATA_AGE_MINUTES,\n"
+                "    INGESTION_AGE_MINUTES,\n"
+                "    INGESTION_FRESHNESS_STATUS\n"
+                "FROM WORKPLACE_DEV.CURATED.V_DATA_FRESHNESS_SUMMARY"
+                f"{where_clause}\n"
+                "ORDER BY LAYER DESC, DATASET_NAME ASC"
+            )
+            ds_list = res.get("datasets") if isinstance(res, dict) else None
+            self.executed_sql_queries.append(
+                {
+                    "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                    "sql": freshness_sql,
+                    "row_count": len(ds_list) if isinstance(ds_list, list) else None,
+                    "columns": [
+                        "LAYER",
+                        "DATASET_NAME",
+                        "ROW_COUNT",
+                        "LATEST_BUSINESS_TIMESTAMP_UTC",
+                        "LAST_INGESTED_AT",
+                        "BUSINESS_DATA_AGE_MINUTES",
+                        "INGESTION_AGE_MINUTES",
+                        "INGESTION_FRESHNESS_STATUS",
+                    ],
+                }
+            )
         if isinstance(res, dict) and res:
             cid = self._add_citation(
                 citation_type="FRESHNESS",
@@ -295,15 +380,25 @@ class SnowflakeAgentToolbox:
                 out["semantic_view_details"] = [
                     dict(zip(cols, row)) for row in cur.fetchall()
                 ]
-            cur.execute(
+            metric_sql = (
                 "SELECT METRIC_ID, METRIC_NAME, FORMULA_TEXT, GRAIN_DESCRIPTION "
                 "FROM WORKPLACE_DEV.REFERENCE.METRIC_DEFINITIONS LIMIT 20"
             )
+            cur.execute(metric_sql)
             self._record_qid(cur)
             mcols = [d[0] for d in cur.description]
+            mrows = cur.fetchall()
             out["metric_definitions"] = [
-                dict(zip(mcols, row)) for row in cur.fetchall()
+                dict(zip(mcols, row)) for row in mrows
             ]
+            self.executed_sql_queries.append(
+                {
+                    "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                    "sql": metric_sql,
+                    "row_count": len(mrows),
+                    "columns": mcols,
+                }
+            )
         return out
 
     def run_governed_sql(self, sql_query: str) -> dict[str, Any]:
@@ -323,6 +418,14 @@ class SnowflakeAgentToolbox:
             cols = [d[0] for d in cur.description]
             rows = cur.fetchmany(50)
         qid = self.sql_query_ids[-1] if self.sql_query_ids else None
+        self.executed_sql_queries.append(
+            {
+                "query_id": qid,
+                "sql": safe_sql,
+                "row_count": len(rows),
+                "columns": cols,
+            }
+        )
         self.nonempty_sql_rows += len(rows)
         formatted_rows = [dict(zip(cols, [str(v) if v is not None else None for v in r])) for r in rows]
         preview = "\n".join(json.dumps(r) for r in formatted_rows[:3]) if formatted_rows else "(0 rows)"
@@ -1038,7 +1141,7 @@ def run_turn(
     llm_called_tools = len(toolbox.tools_invoked) > 0
     if toolbox.last_freshness is None:
         _emit_progress(on_progress, "tool_call", "Verifying latest dataset freshness in Snowflake...")
-        toolbox.data_freshness_check("ALL")
+        toolbox.data_freshness_check("ALL", record_lineage=False)
 
     _emit_progress(on_progress, "logging", "Recording trace & WS5 governance audit log in Snowflake...")
 
@@ -1159,6 +1262,7 @@ def run_turn(
         "confidence_label": confidence_label,
         "confidence_reasons": confidence_reasons,
         "sql_query_ids": toolbox.sql_query_ids,
+        "sql_queries": toolbox.executed_sql_queries,
         "latency_ms": elapsed_ms,
         "estimated_tokens": token_usage["total_tokens"],
         "token_usage": token_usage,
