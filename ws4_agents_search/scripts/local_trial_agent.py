@@ -712,6 +712,85 @@ def _compute_confidence_score(
     return score, label, reasons
 
 
+def _empty_token_usage() -> dict[str, Any]:
+    return {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "is_estimated": False,
+    }
+
+
+def _add_token_usage(
+    acc: dict[str, Any],
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+    is_estimated: bool,
+) -> None:
+    acc["prompt_tokens"] += prompt_tokens
+    acc["completion_tokens"] += completion_tokens
+    acc["total_tokens"] += total_tokens
+    if is_estimated:
+        acc["is_estimated"] = True
+
+
+def _extract_gemini_usage(resp: Any, contents: list[Any], answer_text: str = "") -> tuple[int, int, int, bool]:
+    um = getattr(resp, "usage_metadata", None)
+    if um is not None:
+        p = int(getattr(um, "prompt_token_count", 0) or 0)
+        c = int(getattr(um, "candidates_token_count", 0) or 0)
+        t = int(getattr(um, "total_token_count", 0) or 0)
+        if t > 0 or p > 0 or c > 0:
+            return p, c, (t or (p + c)), False
+    prompt_chars = sum(len(str(item)) for item in contents)
+    p_est = max(1, prompt_chars // 4)
+    c_est = max(1, len(answer_text) // 4) if answer_text else 0
+    return p_est, c_est, p_est + c_est, True
+
+
+def _extract_groq_usage(data: dict[str, Any], messages: list[dict[str, Any]], answer_text: str = "") -> tuple[int, int, int, bool]:
+    u = data.get("usage")
+    if isinstance(u, dict):
+        p = int(u.get("prompt_tokens") or 0)
+        c = int(u.get("completion_tokens") or 0)
+        t = int(u.get("total_tokens") or 0)
+        if t > 0 or p > 0 or c > 0:
+            return p, c, (t or (p + c)), False
+    prompt_chars = sum(len(str(m)) for m in messages)
+    p_est = max(1, prompt_chars // 4)
+    c_est = max(1, len(answer_text) // 4) if answer_text else 0
+    return p_est, c_est, p_est + c_est, True
+
+
+def _call_gemini_with_retry(
+    client: genai.Client,
+    *,
+    model: str,
+    contents: list[types.Content],
+    config: types.GenerateContentConfig,
+    max_retries: int = 2,
+) -> Any:
+    """Call Gemini generate_content with automatic backoff on 429 rate-limit responses."""
+    for attempt in range(max_retries + 1):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            err_str = str(exc)
+            is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+            if not is_rate_limit or attempt >= max_retries:
+                raise
+            m = re.search(r"retry in ([0-9.]+)s", err_str, re.IGNORECASE) or re.search(
+                r"retryDelay['\"]?:\s*['\"]([0-9.]+)s", err_str
+            )
+            wait_s = min(float(m.group(1)) + 1.0, 30.0) if m else (10.0 * (attempt + 1))
+            time.sleep(wait_s)
+
+
 def _run_gemini_loop(
     client: genai.Client,
     model: str,
@@ -720,7 +799,7 @@ def _run_gemini_loop(
     toolbox: SnowflakeAgentToolbox,
     gathered_tools: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
-) -> str:
+) -> tuple[str, dict[str, Any]]:
     contents: list[types.Content] = []
     for turn in history if isinstance(history, list) else []:
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn["question"])]))
@@ -729,13 +808,15 @@ def _run_gemini_loop(
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
 
     answer_text = ""
+    token_usage = _empty_token_usage()
     for step_idx in range(8):
         _emit_progress(
             on_progress,
             "llm_thinking",
             f"Gemini ({model}) is analyzing..." if step_idx == 0 else f"Gemini ({model}) is reviewing tool results (step {step_idx + 1})...",
         )
-        resp = client.models.generate_content(
+        resp = _call_gemini_with_retry(
+            client,
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
@@ -745,9 +826,13 @@ def _run_gemini_loop(
             ),
         )
         cand = resp.candidates[0]
+        fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
+        _add_token_usage(
+            token_usage,
+            *_extract_gemini_usage(resp, contents, "" if fn_calls else (resp.text or "")),
+        )
         contents.append(cand.content)
 
-        fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
         if not fn_calls:
             answer_text = resp.text or ""
             break
@@ -774,7 +859,8 @@ def _run_gemini_loop(
                 parts=[types.Part.from_text(text="Using only the tool outputs already gathered above, provide a clear, well-structured final answer.")],
             )
         )
-        final_resp = client.models.generate_content(
+        final_resp = _call_gemini_with_retry(
+            client,
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
@@ -783,7 +869,8 @@ def _run_gemini_loop(
             ),
         )
         answer_text = final_resp.text or ""
-    return answer_text
+        _add_token_usage(token_usage, *_extract_gemini_usage(final_resp, contents, answer_text))
+    return answer_text, token_usage
 
 
 def _truncate_tool_payload(result: Any, limit: int = 4000) -> str:
@@ -845,7 +932,7 @@ def _run_groq_loop(
     toolbox: SnowflakeAgentToolbox,
     prior_tool_results: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
     recent_history = (history[-3:] if isinstance(history, list) else [])
     for turn in recent_history:
@@ -880,6 +967,7 @@ def _run_groq_loop(
     groq_tools = _build_groq_tools()
     answer_text = ""
     used_model = groq_model
+    token_usage = _empty_token_usage()
     with httpx.Client(timeout=60.0) as http_client:
         for step_idx in range(8):
             _emit_progress(
@@ -902,6 +990,10 @@ def _run_groq_loop(
             used_model = data.get("_used_model", used_model)
             msg = data["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
+            _add_token_usage(
+                token_usage,
+                *_extract_groq_usage(data, messages, "" if tool_calls else (msg.get("content") or "")),
+            )
             if not tool_calls:
                 answer_text = msg.get("content") or ""
                 break
@@ -950,7 +1042,8 @@ def _run_groq_loop(
             )
             used_model = final_data.get("_used_model", used_model)
             answer_text = (final_data["choices"][0]["message"].get("content") or "")
-    return answer_text, used_model
+            _add_token_usage(token_usage, *_extract_groq_usage(final_data, messages, answer_text))
+    return answer_text, used_model, token_usage
 
 
 def run_turn(
@@ -991,11 +1084,12 @@ def run_turn(
     llm_model = model
     fallback_used = False
     fallback_reason: str | None = None
+    token_usage = _empty_token_usage()
 
     if client is not None:
         gathered_tools: list[dict[str, Any]] = []
         try:
-            answer_text = _run_gemini_loop(
+            answer_text, token_usage = _run_gemini_loop(
                 client,
                 model,
                 history,
@@ -1018,7 +1112,7 @@ def run_turn(
                 f"Gemini unavailable — falling back to Groq ({eff_groq_model})...",
             )
             try:
-                answer_text, llm_model = _run_groq_loop(
+                answer_text, llm_model, token_usage = _run_groq_loop(
                     eff_groq_key,
                     eff_groq_model,
                     history,
@@ -1033,7 +1127,7 @@ def run_turn(
                 ) from groq_exc
     elif eff_groq_key:
         llm_provider = "groq"
-        answer_text, llm_model = _run_groq_loop(
+        answer_text, llm_model, token_usage = _run_groq_loop(
             eff_groq_key,
             eff_groq_model,
             history,
@@ -1170,6 +1264,8 @@ def run_turn(
         "sql_query_ids": toolbox.sql_query_ids,
         "sql_queries": toolbox.executed_sql_queries,
         "latency_ms": elapsed_ms,
+        "estimated_tokens": token_usage["total_tokens"],
+        "token_usage": token_usage,
         "answer": answer_text,
     }
 
