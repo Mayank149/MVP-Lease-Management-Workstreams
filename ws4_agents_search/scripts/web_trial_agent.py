@@ -1577,6 +1577,20 @@ _HTML_PAGE = """<!DOCTYPE html>
           lat.textContent = `${metaObj.latency_ms} ms`;
           badges.appendChild(lat);
         }
+        if (metaObj.estimated_tokens != null || (metaObj.token_usage && metaObj.token_usage.total_tokens != null)) {
+          const tu = metaObj.token_usage || {};
+          const totalTok = Number(tu.total_tokens ?? metaObj.estimated_tokens ?? 0);
+          const promptTok = tu.prompt_tokens != null ? Number(tu.prompt_tokens) : null;
+          const compTok = tu.completion_tokens != null ? Number(tu.completion_tokens) : null;
+          const tok = document.createElement("span");
+          tok.className = "badge";
+          const prefix = tu.is_estimated ? "~" : "";
+          tok.textContent = `Tokens: ${prefix}${totalTok.toLocaleString()}`;
+          if (promptTok != null && compTok != null) {
+            tok.title = `Prompt: ${promptTok.toLocaleString()} | Completion: ${compTok.toLocaleString()} | Total: ${totalTok.toLocaleString()}${tu.is_estimated ? " (estimated)" : ""}`;
+          }
+          badges.appendChild(tok);
+        }
         meta.appendChild(badges);
 
         if (metaObj.trace_id) {
