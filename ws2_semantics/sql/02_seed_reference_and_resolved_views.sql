@@ -66,13 +66,13 @@ WHEN NOT MATCHED THEN
 -- ----------------------------------------------------------------------------
 MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_RULES AS tgt
 USING (
-    SELECT 'RULE-BLDG-TWR-A'  AS RULE_ID, 'BUILDING_ALIAS' AS TARGET_TYPE, '(TOWER[[:space:]]*A|TWR-?A|MEL-A)'    AS MATCH_PATTERN, 'BLD-TWR-A'  AS BUILDING_ID, CAST(NULL AS NUMBER(5,0)) AS FLOOR_NUMBER, 92.00 AS CONFIDENCE_SCORE, 10 AS PRIORITY, 'Matches Tower A / MEL-A building tokens' AS DESCRIPTION UNION ALL
-    SELECT 'RULE-BLDG-BLDG-C',            'BUILDING_ALIAS',               '(BUILDING[[:space:]]*C|BLDG-?C|C-L)', 'BLD-BLDG-C',              NULL,                          92.00,                    20,          'Matches Building C / C-L* building tokens' UNION ALL
-    SELECT 'RULE-BLDG-TWR-D',             'BUILDING_ALIAS',               '(TOWER[[:space:]]*D|TWR-?D)',          'BLD-TWR-D',               NULL,                          92.00,                    30,          'Matches Tower D building tokens' UNION ALL
-    SELECT 'RULE-FLR-EIGHT',              'FLOOR_TOKEN',                  '(^|[^A-Z0-9])EIGHT([^A-Z0-9]|$)',      NULL,                      8,                             92.00,                    10,          'Maps spelled floor number EIGHT -> 8' UNION ALL
-    SELECT 'RULE-FLR-SEVEN',              'FLOOR_TOKEN',                  '(^|[^A-Z0-9])SEVEN([^A-Z0-9]|$)',      NULL,                      7,                             92.00,                    10,          'Maps spelled floor number SEVEN -> 7' UNION ALL
-    SELECT 'RULE-FLR-THREE',              'FLOOR_TOKEN',                  '(^|[^A-Z0-9])THREE([^A-Z0-9]|$)',      NULL,                      3,                             92.00,                    10,          'Maps spelled floor number THREE -> 3' UNION ALL
-    SELECT 'RULE-FLR-TWO',                'FLOOR_TOKEN',                  '(^|[^A-Z0-9])TWO([^A-Z0-9]|$)',        NULL,                      2,                             92.00,                    10,          'Maps spelled floor number TWO -> 2'
+    SELECT 'RULE-BLDG-TWR-A'  AS RULE_ID, 'BUILDING_ALIAS' AS TARGET_TYPE, '(TOWER\\s*A|TWR-?A|MEL-A)'    AS MATCH_PATTERN, 'BLD-TWR-A'  AS BUILDING_ID, CAST(NULL AS NUMBER(5,0)) AS FLOOR_NUMBER, 92.00 AS CONFIDENCE_SCORE, 10 AS PRIORITY, 'Matches Tower A / MEL-A building tokens' AS DESCRIPTION UNION ALL
+    SELECT 'RULE-BLDG-BLDG-C',            'BUILDING_ALIAS',               '(BUILDING\\s*C|BLDG-?C|C-L)', 'BLD-BLDG-C',              NULL,                          92.00,                    20,          'Matches Building C / C-L* building tokens' UNION ALL
+    SELECT 'RULE-BLDG-TWR-D',             'BUILDING_ALIAS',               '(TOWER\\s*D|TWR-?D)',          'BLD-TWR-D',               NULL,                          92.00,                    30,          'Matches Tower D building tokens' UNION ALL
+    SELECT 'RULE-FLR-EIGHT',              'FLOOR_TOKEN',                  '\\bEIGHT\\b',                   NULL,                      8,                             92.00,                    10,          'Maps spelled floor number EIGHT -> 8' UNION ALL
+    SELECT 'RULE-FLR-SEVEN',              'FLOOR_TOKEN',                  '\\bSEVEN\\b',                   NULL,                      7,                             92.00,                    10,          'Maps spelled floor number SEVEN -> 7' UNION ALL
+    SELECT 'RULE-FLR-THREE',              'FLOOR_TOKEN',                  '\\bTHREE\\b',                   NULL,                      3,                             92.00,                    10,          'Maps spelled floor number THREE -> 3' UNION ALL
+    SELECT 'RULE-FLR-TWO',                'FLOOR_TOKEN',                  '\\bTWO\\b',                     NULL,                      2,                             92.00,                    10,          'Maps spelled floor number TWO -> 2'
 ) AS src
 ON tgt.RULE_ID = src.RULE_ID
 WHEN MATCHED THEN
@@ -179,7 +179,7 @@ BEGIN
             SELECT
                 br.*,
                 COALESCE(
-                    TRY_TO_NUMBER(REGEXP_SUBSTR(br.COMBINED_TEXT, '(LEVEL|FLOOR|FL|F|L)[- [:space:]]*0*([0-9]+)', 1, 1, 'ie', 2)),
+                    TRY_TO_NUMBER(REGEXP_SUBSTR(br.COMBINED_TEXT, '(?:LEVEL|FLOOR|FL|F|L)[-\\s]*0*([0-9]+)', 1, 1, 'ie', 1)),
                     TRY_TO_NUMBER(REGEXP_SUBSTR(br.SOURCE_CODE, '-0*([0-9]+)$', 1, 1, 'ie', 1)),
                     r_flr.FLOOR_NUMBER
                 ) AS PARSED_FLOOR_NUMBER

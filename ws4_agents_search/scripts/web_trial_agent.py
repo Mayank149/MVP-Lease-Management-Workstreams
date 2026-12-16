@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
+import time
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from google import genai
 from pydantic import BaseModel, Field
 import uvicorn
@@ -120,6 +123,62 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
     finally:
         if conn is not None:
             conn.close()
+
+
+@app.post("/api/ask/stream")
+def ask_agent_stream(req: AskRequest) -> StreamingResponse:
+    """Stream real-time background progress events (NDJSON) followed by final answer."""
+    client, model, groq_key, groq_model = _get_llm_config()
+    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    started = time.perf_counter()
+
+    def push_progress(stage: str, message: str) -> None:
+        event_q.put({
+            "type": "progress",
+            "stage": stage,
+            "message": message,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        })
+
+    def worker() -> None:
+        conn = None
+        try:
+            push_progress("connecting", f"Connecting to Snowflake under {eff_role}...")
+            conn = connect_snowflake(req.role or None)
+            out = run_turn(
+                conn,
+                client,
+                model,
+                req.question.strip(),
+                req.thread_id or None,
+                groq_api_key=groq_key,
+                groq_model=groq_model,
+                on_progress=push_progress,
+            )
+            out["role"] = eff_role
+            event_q.put({"type": "result", "data": out})
+        except Exception as exc:
+            event_q.put({"type": "error", "detail": str(exc)})
+        finally:
+            if conn is not None:
+                conn.close()
+            event_q.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def ndjson_iter():
+        while True:
+            item = event_q.get()
+            if item is None:
+                break
+            yield json.dumps(item, default=str) + "\n"
+
+    return StreamingResponse(
+        ndjson_iter(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _sync_governance_feedback_logs() -> None:
@@ -360,6 +419,111 @@ def list_recent_feedbacks(limit: int = 25, role: str | None = None) -> dict[str,
             feedbacks.append(item)
 
         return {"feedbacks": feedbacks, "role": active_role}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.get("/api/metrics")
+def get_model_metrics(role: str | None = None) -> dict[str, Any]:
+    """Return Model Accuracy & Governance Scorecard from WS5 views (GUNA / WS5 only)."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Metrics Scorecard is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM WORKPLACE_DEV.GOVERNANCE.V_MODEL_ACCURACY_SCORECARD")
+            sc_cols = [d[0] for d in cur.description]
+            sc_row = cur.fetchone()
+            scorecard = (
+                dict(zip(sc_cols, [float(v) if str(type(v).__name__) == "Decimal" else (str(v) if v is not None and not isinstance(v, (bool, int, float)) else v) for v in sc_row]))
+                if sc_row
+                else {}
+            )
+
+            run_id = scorecard.get("RUN_ID")
+            categories: list[dict[str, Any]] = []
+            cases: list[dict[str, Any]] = []
+            if run_id:
+                cur.execute(
+                    """
+                    SELECT
+                        CASE_CATEGORY,
+                        TOTAL_CASES,
+                        PASSED_CASES,
+                        FAILED_CASES,
+                        SKIPPED_CASES
+                    FROM WORKPLACE_DEV.GOVERNANCE.V_EVALUATION_SUMMARY
+                    WHERE RUN_ID = %s
+                    ORDER BY CASE_CATEGORY
+                    """,
+                    (run_id,),
+                )
+                cat_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    categories.append(dict(zip(cat_cols, r)))
+
+                cur.execute(
+                    """
+                    SELECT
+                        res.CASE_ID,
+                        res.CASE_CATEGORY,
+                        res.TARGET_PERSONA_ROLE,
+                        c.QUESTION_TEXT,
+                        res.OBSERVED_OUTCOME,
+                        res.ACTUAL_SUMMARY
+                    FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS AS res
+                    LEFT JOIN WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES AS c
+                        ON res.CASE_ID = c.CASE_ID
+                    WHERE res.RUN_ID = %s
+                    ORDER BY res.CASE_ID
+                    """,
+                    (run_id,),
+                )
+                case_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    cases.append(dict(zip(case_cols, [str(v) if v is not None else None for v in r])))
+
+        return {"scorecard": scorecard, "categories": categories, "cases": cases, "role": active_role}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.post("/api/metrics/run-eval")
+def run_evaluation_benchmark(role: str | None = None) -> dict[str, Any]:
+    """Execute all 24 WS5 evaluation cases (including M4 held-back) and return updated scorecard."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Running evaluation benchmarks is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute("CALL WORKPLACE_DEV.GOVERNANCE.SP_RUN_EVALUATION_SUITE('UI_24_CASE_SHOWCASE', TRUE)")
+            row = cur.fetchone()
+        run_res = json.loads(row[0]) if row and isinstance(row[0], str) else (row[0] if row else {})
+        metrics = get_model_metrics(role=active_role)
+        metrics["run_result"] = run_res
+        return metrics
     except HTTPException:
         raise
     except Exception as exc:
@@ -627,6 +791,66 @@ _HTML_PAGE = """<!DOCTYPE html>
       background: var(--accent-soft);
       color: #e0f2fe;
     }
+    /* Live Background Activity Indicator */
+    .progress-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #e0f2fe;
+    }
+    .progress-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: pulseGlow 1.3s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes pulseGlow {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+    .progress-timer {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-left: 2px;
+      border-left: 2px solid var(--border);
+      margin-left: 4px;
+    }
+    .progress-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .progress-step.active { color: #bae6fd; font-weight: 500; }
+    .progress-step.done { color: #86efac; }
+    .progress-step.warn { color: #fcd34d; }
+    .step-icon { width: 14px; text-align: center; flex-shrink: 0; }
     .msg-body { word-break: break-word; }
     .msg-body > *:first-child { margin-top: 0; }
     .msg-body > *:last-child { margin-bottom: 0; }
@@ -675,20 +899,20 @@ _HTML_PAGE = """<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: 8px;
     }
-    .msg-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    .msg-body th, .msg-body td {
+    .msg-body table, .modal-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .msg-body th, .msg-body td, .modal-body th, .modal-body td {
       padding: 8px 12px;
       text-align: left;
       border-bottom: 1px solid var(--border);
     }
-    .msg-body th {
+    .msg-body th, .modal-body th {
       background: var(--panel-2);
       color: #f1f5f9;
       font-weight: 600;
       white-space: nowrap;
     }
-    .msg-body tr:last-child td { border-bottom: none; }
-    .msg-body tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .msg-body tr:last-child td, .modal-body tr:last-child td { border-bottom: none; }
+    .msg-body tr:hover td, .modal-body tr:hover td { background: rgba(255, 255, 255, 0.02); }
     .msg-body hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
     /* Semantics & Metadata Footer */
@@ -716,8 +940,134 @@ _HTML_PAGE = """<!DOCTYPE html>
     .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.3); }
     .badge.err { color: var(--err); background: var(--err-soft); border-color: rgba(239, 68, 68, 0.3); }
     .badge.sem { color: #7dd3fc; background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); font-weight: 600; }
+
+    /* Interactive [1] Citations with Hover Popover */
+    .cite-pill {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 5px;
+      margin: 0 2px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.5;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 5px;
+      cursor: help;
+      vertical-align: baseline;
+    }
+    .cite-pill:hover, .cite-pill:focus {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .cite-popover {
+      display: none;
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 8px);
+      z-index: 60;
+      width: 380px;
+      max-width: 82vw;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0b1220;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.45;
+      text-align: left;
+      white-space: normal;
+      pointer-events: auto;
+    }
+    .cite-pill:hover .cite-popover,
+    .cite-pill:focus .cite-popover {
+      display: block;
+    }
+    .cite-pop-title { font-weight: 700; color: #e0f2fe; margin-bottom: 3px; }
+    .cite-pop-desc { color: #cbd5e1; margin-bottom: 6px; font-size: 11.5px; }
+    .cite-pop-obj {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.1);
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-bottom: 6px;
+    }
+    .cite-pop-truth {
+      margin: 0;
+      padding: 7px 8px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #e2e8f0;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Sources strip */
+    .sources-strip {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(148, 163, 184, 0.25);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 11.5px;
+    }
+    .strip-label {
+      color: var(--muted);
+      font-weight: 600;
+      margin-right: 4px;
+    }
     .fb-row { display: flex; gap: 6px; align-items: center; }
     .fb-btn { padding: 3px 9px; font-size: 11.5px; }
+    .confidence-footer {
+      margin-top: 10px;
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .conf-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .conf-track {
+      width: 68px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }
+    .conf-fill { height: 100%; border-radius: 999px; }
+    .conf-fill.ok { background: var(--ok); }
+    .conf-fill.warn { background: var(--warn); }
+    .conf-fill.err { background: var(--err); }
+    .conf-reasons {
+      color: var(--muted);
+      font-size: 11px;
+    }
 
     /* Composer */
     form.composer {
@@ -1210,6 +1560,26 @@ _HTML_PAGE = """<!DOCTYPE html>
       font-size: 12.5px;
       line-height: 1.5;
     }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      padding: 14px;
+      border-radius: 12px;
+      background: linear-gradient(160deg, var(--panel-2), #0f1a30);
+      border: 1px solid var(--border);
+    }
+    .kpi-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi-val { font-size: 26px; font-weight: 700; color: #f8fafc; margin: 4px 0; }
+    .kpi-val.ok { color: var(--ok); }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); }
+    .cat-list { display: flex; flex-direction: column; gap: 10px; }
+    .cat-row { display: flex; flex-direction: column; gap: 5px; }
+    .cat-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; }
+    .bar-track { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #22c55e, #38bdf8); }
   </style>
 </head>
 <body>
@@ -1234,6 +1604,9 @@ _HTML_PAGE = """<!DOCTYPE html>
       </button>
       <button type="button" id="feedbackBtn" class="audit-btn hidden">
         Feedback <span class="count-pill" id="feedbackCount">0</span>
+      </button>
+      <button type="button" id="metricsBtn" class="audit-btn hidden">
+        Metrics
       </button>
       <button type="button" id="newChatBtn">New Chat</button>
     </div>
@@ -1336,6 +1709,7 @@ _HTML_PAGE = """<!DOCTYPE html>
     const feedbackCount = document.getElementById("feedbackCount");
     const feedbackDrawer = document.getElementById("feedbackDrawer");
     const feedbackList = document.getElementById("feedbackList");
+    const metricsBtn = document.getElementById("metricsBtn");
     const drawerBackdrop = document.getElementById("drawerBackdrop");
     const traceList = document.getElementById("traceList");
     const auditModalBackdrop = document.getElementById("auditModalBackdrop");
@@ -1353,15 +1727,39 @@ _HTML_PAGE = """<!DOCTYPE html>
         .replace(/'/g, "&#39;");
     }
 
-    function formatInline(str) {
+    function buildCitationHtml(cid, citeMap, labelText) {
+      const c = citeMap[String(cid)];
+      if (!c) return `[${cid}]`;
+      const label = labelText || `[${cid}]`;
+      return (
+        `<span class="cite-pill" tabindex="0">${escapeHtml(label)}` +
+        `<span class="cite-popover">` +
+        `<div class="cite-pop-title">[${cid}] ${escapeHtml(c.title || "Source")}</div>` +
+        `<div class="cite-pop-desc">${escapeHtml(c.description || "")}</div>` +
+        `<div class="cite-pop-obj">${escapeHtml(c.source_object || "")}</div>` +
+        `<pre class="cite-pop-truth">${escapeHtml(c.source_truth || "")}</pre>` +
+        `</span></span>`
+      );
+    }
+
+    function formatInline(str, citeMap = null) {
       let s = escapeHtml(str);
       s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
       s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
       s = s.replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
+      if (citeMap) {
+        s = s.replace(/\\[(\\d+)\\]/g, (m, num) => buildCitationHtml(num, citeMap));
+      }
       return s;
     }
 
-    function renderMarkdown(mdText) {
+    function renderMarkdown(mdText, citations = null) {
+      const citeMap = {};
+      if (Array.isArray(citations)) {
+        citations.forEach((c) => {
+          if (c && c.id != null) citeMap[String(c.id)] = c;
+        });
+      }
       const text = String(mdText || "").replace(/\\r\\n/g, "\\n");
       const lines = text.split("\\n");
       const out = [];
@@ -1388,7 +1786,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           /^\\s*\\|?(\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$/.test(lines[i + 1])
         ) {
           const splitRow = (r) =>
-            r.trim().replace(/^\\|/, "").replace(/\\|$/, "").split("|").map((c) => formatInline(c.trim()));
+            r.trim().replace(/^\\|/, "").replace(/\\|$/, "").split("|").map((c) => formatInline(c.trim(), citeMap));
           const headers = splitRow(line);
           i += 2;
           const rows = [];
@@ -1418,7 +1816,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         const hMatch = line.match(/^(#{1,4})\\s+(.*)$/);
         if (hMatch) {
           const lvl = hMatch[1].length;
-          out.push(`<h${lvl}>${formatInline(hMatch[2])}</h${lvl}>`);
+          out.push(`<h${lvl}>${formatInline(hMatch[2], citeMap)}</h${lvl}>`);
           i++;
           continue;
         }
@@ -1426,7 +1824,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^>\\s?/.test(line)) {
           const bq = [];
           while (i < lines.length && /^>\\s?/.test(lines[i])) {
-            bq.push(formatInline(lines[i].replace(/^>\\s?/, "")));
+            bq.push(formatInline(lines[i].replace(/^>\\s?/, ""), citeMap));
             i++;
           }
           out.push(`<blockquote>${bq.join("<br>")}</blockquote>`);
@@ -1436,7 +1834,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^\\s*[-*•]\\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\\s*[-*•]\\s+/.test(lines[i])) {
-            items.push(`<li>${formatInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""))}</li>`);
+            items.push(`<li>${formatInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""), citeMap)}</li>`);
             i++;
           }
           out.push(`<ul>${items.join("")}</ul>`);
@@ -1446,7 +1844,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^\\s*\\d+\\.\\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\\s*\\d+\\.\\s+/.test(lines[i])) {
-            items.push(`<li>${formatInline(lines[i].replace(/^\\s*\\d+\\.\\s+/, ""))}</li>`);
+            items.push(`<li>${formatInline(lines[i].replace(/^\\s*\\d+\\.\\s+/, ""), citeMap)}</li>`);
             i++;
           }
           out.push(`<ol>${items.join("")}</ol>`);
@@ -1471,7 +1869,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           ) {
             break;
           }
-          para.push(formatInline(lines[i]));
+          para.push(formatInline(lines[i], citeMap));
           i++;
         }
         if (para.length) {
@@ -1572,9 +1970,27 @@ _HTML_PAGE = """<!DOCTYPE html>
       if (role === "user") {
         body.textContent = text;
       } else {
-        body.innerHTML = renderMarkdown(text);
+        const citations = metaObj && Array.isArray(metaObj.citations) ? metaObj.citations : [];
+        body.innerHTML = renderMarkdown(text, citations);
       }
       wrap.appendChild(body);
+
+      if (metaObj && Array.isArray(metaObj.citations) && metaObj.citations.length) {
+        const citeMap = {};
+        metaObj.citations.forEach((c) => { if (c && c.id != null) citeMap[String(c.id)] = c; });
+        const sourcesStrip = document.createElement("div");
+        sourcesStrip.className = "sources-strip";
+        const lbl = document.createElement("span");
+        lbl.className = "strip-label";
+        lbl.textContent = "Citations (hover to inspect):";
+        sourcesStrip.appendChild(lbl);
+        metaObj.citations.forEach((c) => {
+          const holder = document.createElement("span");
+          holder.innerHTML = buildCitationHtml(c.id, citeMap, `[${c.id}] ${c.title || "Source"}`);
+          sourcesStrip.appendChild(holder.firstChild);
+        });
+        wrap.appendChild(sourcesStrip);
+      }
 
       if (metaObj) {
         const meta = document.createElement("div");
@@ -1597,7 +2013,16 @@ _HTML_PAGE = """<!DOCTYPE html>
         }
         if (metaObj.freshness_status) {
           const fr = document.createElement("span");
-          fr.className = "badge";
+          const frUpper = String(metaObj.freshness_status).toUpperCase();
+          let frCls = "";
+          if (frUpper.includes("STALE") || frUpper.includes("EMPTY")) {
+            frCls = "err";
+          } else if (frUpper.includes("AGING")) {
+            frCls = "warn";
+          } else if (frUpper.includes("FRESH")) {
+            frCls = "ok";
+          }
+          fr.className = "badge " + frCls;
           fr.textContent = `Freshness: ${metaObj.freshness_status}`;
           badges.appendChild(fr);
         }
@@ -1680,6 +2105,24 @@ _HTML_PAGE = """<!DOCTYPE html>
         }
 
         wrap.appendChild(meta);
+
+        if (metaObj.confidence_score != null) {
+          const score = Number(metaObj.confidence_score);
+          const lbl = metaObj.confidence_label || (score >= 85 ? "HIGH" : score >= 60 ? "MEDIUM" : "LOW");
+          const cls = lbl === "HIGH" ? "ok" : lbl === "MEDIUM" ? "warn" : "err";
+          const reasons = Array.isArray(metaObj.confidence_reasons) ? metaObj.confidence_reasons.join(" · ") : "";
+
+          const cf = document.createElement("div");
+          cf.className = "confidence-footer";
+          cf.innerHTML = `
+            <div class="conf-left">
+              <span class="badge ${cls}">Confidence: ${escapeHtml(score)}% (${escapeHtml(lbl)})</span>
+              <div class="conf-track"><div class="conf-fill ${cls}" style="width:${Math.max(0, Math.min(100, score))}%"></div></div>
+            </div>
+            <div class="conf-reasons">${escapeHtml(reasons)}</div>
+          `;
+          wrap.appendChild(cf);
+        }
       }
 
       messagesEl.appendChild(wrap);
@@ -1691,11 +2134,148 @@ _HTML_PAGE = """<!DOCTYPE html>
       const allowed = AUDIT_ALLOWED.has(roleSelect.value);
       auditBtn.classList.toggle("hidden", !allowed);
       feedbackBtn.classList.toggle("hidden", !allowed);
+      metricsBtn.classList.toggle("hidden", !allowed);
       if (!allowed) {
         closeDrawers();
       } else {
         loadTraces();
         loadFeedbacks();
+      }
+    }
+
+    function renderMetricsScorecard(data) {
+      const sc = data.scorecard || {};
+      const cats = data.categories || [];
+      const cases = data.cases || [];
+      const evalPct = sc.EVAL_PASS_RATE_PCT != null ? `${sc.EVAL_PASS_RATE_PCT}%` : "0%";
+      const groundPct = sc.LIVE_GROUNDED_RATE_PCT != null ? `${sc.LIVE_GROUNDED_RATE_PCT}%` : "0%";
+      const csatPct = sc.CSAT_PCT != null ? `${sc.CSAT_PCT}%` : "N/A";
+      const avgMs = sc.AVG_LATENCY_MS != null ? `${sc.AVG_LATENCY_MS} ms` : "0 ms";
+
+      const catHtml = cats.length
+        ? cats.map((c) => {
+            const pct = c.TOTAL_CASES ? Math.round((100 * c.PASSED_CASES) / c.TOTAL_CASES) : 0;
+            const fillStyle = pct < 100
+              ? `width:${pct}%;background:linear-gradient(90deg, #f59e0b, #38bdf8)`
+              : `width:${pct}%`;
+            return `
+              <div class="cat-row">
+                <div class="cat-head">
+                  <span>${escapeHtml(c.CASE_CATEGORY)}</span>
+                  <span>${c.PASSED_CASES} / ${c.TOTAL_CASES} (${pct}%)</span>
+                </div>
+                <div class="bar-track"><div class="bar-fill" style="${fillStyle}"></div></div>
+              </div>
+            `;
+          }).join("")
+        : '<div style="color:var(--muted);font-size:13px;">No evaluation run recorded yet. Click "Run All Eval Cases" above.</div>';
+
+      const caseRowsHtml = cases.length
+        ? cases.map((cs) => {
+            const cls = cs.OBSERVED_OUTCOME === "PASS" ? "ok" : cs.OBSERVED_OUTCOME === "FAIL" ? "err" : "warn";
+            const qShort = (cs.QUESTION_TEXT || "").length > 95
+              ? (cs.QUESTION_TEXT || "").slice(0, 92) + "..."
+              : (cs.QUESTION_TEXT || "");
+            return `
+              <tr>
+                <td style="white-space:nowrap;font-weight:600;">${escapeHtml(cs.CASE_ID)}</td>
+                <td style="white-space:nowrap;color:var(--muted);">${escapeHtml(cs.CASE_CATEGORY)}</td>
+                <td>${escapeHtml(qShort)}<div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(cs.ACTUAL_SUMMARY || "")}</div></td>
+                <td style="white-space:nowrap;"><span class="badge ${cls}">${escapeHtml(cs.OBSERVED_OUTCOME)}</span></td>
+              </tr>
+            `;
+          }).join("")
+        : '<tr><td colspan="4" style="color:var(--muted);">No cases recorded in this run.</td></tr>';
+
+      document.getElementById("modalTitle").textContent = "Model Accuracy & Governance Scorecard";
+      modalBody.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--muted);">
+            Latest Run: <strong>${escapeHtml(sc.RUN_LABEL || "None")}</strong> (${escapeHtml(sc.EVAL_STATUS || "PENDING")})
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" id="toggleCasesBtn" style="padding:6px 12px;font-size:12px;">Show Cases (${cases.length})</button>
+            <button type="button" id="runEvalBtn" class="primary" style="padding:6px 12px;font-size:12px;">Run All Eval Cases</button>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-title">Eval Accuracy</div>
+            <div class="kpi-val ${Number(sc.EVAL_PASS_RATE_PCT) >= 90 ? "ok" : ""}">${escapeHtml(evalPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.EVAL_PASSED_CASES ?? 0)} / ${escapeHtml(sc.EVAL_TOTAL_CASES ?? 0)} cases passed</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">Grounded Tool Rate</div>
+            <div class="kpi-val">${escapeHtml(groundPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.LIVE_TOTAL_QUERIES ?? 0)} live queries logged</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">User Satisfaction</div>
+            <div class="kpi-val">${escapeHtml(csatPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.POSITIVE_FEEDBACK_COUNT ?? 0)} helpful / ${escapeHtml(sc.TOTAL_FEEDBACK_COUNT ?? 0)} rated</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">Avg Latency &amp; LLMs</div>
+            <div class="kpi-val">${escapeHtml(avgMs)}</div>
+            <div class="kpi-sub">Gemini: ${escapeHtml(sc.GEMINI_QUERY_COUNT ?? 0)} &middot; Groq: ${escapeHtml(sc.GROQ_QUERY_COUNT ?? 0)}</div>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-label">Evaluation Accuracy by Category</div>
+          <div class="cat-list">${catHtml}</div>
+        </div>
+        <div id="casesBreakdownWrap" class="detail-section hidden">
+          <div class="detail-label">Evaluation Cases Executed (${cases.length})</div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead><tr><th>ID</th><th>Category</th><th>Case &amp; Evidence</th><th>Result</th></tr></thead>
+              <tbody>${caseRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      const toggleBtn = document.getElementById("toggleCasesBtn");
+      const casesWrap = document.getElementById("casesBreakdownWrap");
+      toggleBtn.onclick = () => {
+        const isHidden = casesWrap.classList.toggle("hidden");
+        toggleBtn.textContent = isHidden ? `Show Cases (${cases.length})` : `Hide Cases (${cases.length})`;
+        if (!isHidden) {
+          casesWrap.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+
+      document.getElementById("runEvalBtn").onclick = async () => {
+        const btn = document.getElementById("runEvalBtn");
+        btn.disabled = true;
+        btn.textContent = "Running Eval...";
+        try {
+          const res = await fetch(`/api/metrics/run-eval?role=${encodeURIComponent(roleSelect.value)}`, { method: "POST" });
+          const updated = await res.json();
+          if (res.ok) renderMetricsScorecard(updated);
+        } finally {
+          const b2 = document.getElementById("runEvalBtn");
+          if (b2) { b2.disabled = false; b2.textContent = "Run All Eval Cases"; }
+        }
+      };
+      auditModalBackdrop.classList.remove("hidden");
+    }
+
+    async function openMetricsModal() {
+      if (!AUDIT_ALLOWED.has(roleSelect.value)) return;
+      document.getElementById("modalTitle").textContent = "Model Accuracy & Governance Scorecard";
+      modalBody.innerHTML = '<div style="color:var(--muted);font-size:13px;">Loading live Snowflake metrics...</div>';
+      auditModalBackdrop.classList.remove("hidden");
+      try {
+        const res = await fetch(`/api/metrics?role=${encodeURIComponent(roleSelect.value)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          modalBody.innerHTML = `<div style="color:var(--err);">Error: ${escapeHtml(data.detail || res.statusText)}</div>`;
+          return;
+        }
+        renderMetricsScorecard(data);
+      } catch (e) {
+        modalBody.innerHTML = `<div style="color:var(--err);">Failed to load metrics: ${escapeHtml(e.message)}</div>`;
       }
     }
 
@@ -1837,15 +2417,75 @@ _HTML_PAGE = """<!DOCTYPE html>
       } catch (_) {}
     }
 
+    function createThinkingBubble(roleName) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg assistant";
+
+      const header = document.createElement("div");
+      header.className = "msg-header";
+      header.innerHTML = `<div class="msg-sender">Assistant</div><span class="role-chip">${escapeHtml(roleName)}</span>`;
+      wrap.appendChild(header);
+
+      const box = document.createElement("div");
+      box.className = "progress-box";
+      box.innerHTML = `
+        <div class="progress-head">
+          <div class="progress-title">
+            <span class="pulse-dot"></span>
+            <span class="progress-current">Starting request...</span>
+          </div>
+          <span class="progress-timer">0.0s</span>
+        </div>
+        <div class="progress-steps"></div>
+      `;
+      wrap.appendChild(box);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+
+      const currentEl = box.querySelector(".progress-current");
+      const timerEl = box.querySelector(".progress-timer");
+      const stepsEl = box.querySelector(".progress-steps");
+      const t0 = performance.now();
+      const timerId = setInterval(() => {
+        timerEl.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }, 100);
+
+      let activeStepEl = null;
+      return {
+        update(stage, message) {
+          currentEl.textContent = message;
+          if (activeStepEl) {
+            activeStepEl.classList.remove("active");
+            if (!activeStepEl.classList.contains("warn")) {
+              activeStepEl.classList.add("done");
+            }
+            const icon = activeStepEl.querySelector(".step-icon");
+            if (icon && icon.textContent === "●") icon.textContent = "✓";
+          }
+          const row = document.createElement("div");
+          const isWarn = stage === "llm_fallback" || stage === "llm_wait";
+          row.className = `progress-step ${isWarn ? "warn" : "active"}`;
+          row.innerHTML = `<span class="step-icon">${isWarn ? "!" : "●"}</span><span>${escapeHtml(message)}</span>`;
+          stepsEl.appendChild(row);
+          activeStepEl = row;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        },
+        cleanup() {
+          clearInterval(timerId);
+          wrap.remove();
+        }
+      };
+    }
+
     async function sendQuestion(question) {
       if (!question.trim() || sendBtn.disabled) return;
       appendMessage("user", question);
       inputEl.value = "";
       sendBtn.disabled = true;
-      const thinking = appendMessage("assistant", "*Querying Snowflake under `" + roleSelect.value + "`...*");
+      const thinking = createThinkingBubble(roleSelect.value);
 
       try {
-        const res = await fetch("/api/ask", {
+        const res = await fetch("/api/ask/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1854,19 +2494,65 @@ _HTML_PAGE = """<!DOCTYPE html>
             role: roleSelect.value
           })
         });
-        const data = await res.json();
-        thinking.remove();
-        if (!res.ok) {
-          appendMessage("assistant", `**Error:** ${data.detail || res.statusText}`, { answer_status: "ERROR", role: roleSelect.value });
+
+        if (!res.ok || !res.body) {
+          let detail = res.statusText;
+          try {
+            const errJson = await res.json();
+            detail = errJson.detail || detail;
+          } catch (_) {}
+          thinking.cleanup();
+          appendMessage("assistant", `**Error:** ${detail}`, { answer_status: "ERROR", role: roleSelect.value });
           return;
         }
-        setThread(data.thread_id);
-        appendMessage("assistant", data.answer || "(empty response)", data);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalPayload = null;
+        let streamErr = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed);
+            if (evt.type === "progress") {
+              thinking.update(evt.stage, evt.message);
+            } else if (evt.type === "result") {
+              finalPayload = evt.data;
+            } else if (evt.type === "error") {
+              streamErr = evt.detail || "Unknown error";
+            }
+          }
+        }
+        if (buffer.trim()) {
+          const evt = JSON.parse(buffer.trim());
+          if (evt.type === "result") finalPayload = evt.data;
+          else if (evt.type === "error") streamErr = evt.detail || "Unknown error";
+        }
+
+        thinking.cleanup();
+        if (streamErr) {
+          appendMessage("assistant", `**Error:** ${streamErr}`, { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        if (!finalPayload) {
+          appendMessage("assistant", "**Error:** Empty stream response from server.", { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        setThread(finalPayload.thread_id);
+        appendMessage("assistant", finalPayload.answer || "(empty response)", finalPayload);
         if (AUDIT_ALLOWED.has(roleSelect.value)) {
           loadTraces();
         }
       } catch (err) {
-        thinking.remove();
+        thinking.cleanup();
         appendMessage("assistant", `**Request failed:** ${err.message}`, { answer_status: "ERROR", role: roleSelect.value });
       } finally {
         sendBtn.disabled = false;
@@ -1913,6 +2599,7 @@ _HTML_PAGE = """<!DOCTYPE html>
     roleSelect.addEventListener("change", updateAuditVisibility);
     auditBtn.onclick = openDrawer;
     feedbackBtn.onclick = openFeedbackDrawer;
+    metricsBtn.onclick = openMetricsModal;
     document.getElementById("closeDrawerBtn").onclick = closeDrawers;
     document.getElementById("closeFeedbackBtn").onclick = closeDrawers;
     drawerBackdrop.onclick = closeDrawers;
@@ -2461,8 +3148,11 @@ _HTML_PAGE = """<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    """Serve the WS4 chat web interface."""
-    return HTMLResponse(_HTML_PAGE)
+    """Serve the WS4 chat web interface without browser caching."""
+    return HTMLResponse(
+        _HTML_PAGE,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 if __name__ == "__main__":

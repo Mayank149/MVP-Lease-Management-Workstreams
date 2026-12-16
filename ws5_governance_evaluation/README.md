@@ -18,8 +18,8 @@ Implements **WS5: Governance and Evaluation** of the Snowflake Context Layer MVP
    - Supports both WS4 integration modes: batch sync via `SP_SYNC_ANSWER_AND_FEEDBACK_FROM_WS4()` (reading `AI.V_WS5_EVALUATION_EVIDENCE`) and direct logging via `SP_RECORD_ANSWER_LOG(...)`.
    - `GOVERNANCE.RETENTION_POLICY_CONFIG` and `SP_PURGE_EXPIRED_AUDIT_LOGS()` enforce configurable retention (90d audit/feedback, 365d evaluation).
 4. **Evaluation Suite & Security Tests (`05_evaluation_suite_and_cases.sql`, `06_evaluation_and_security_runner.sql`)**:
-   - `GOVERNANCE.EVALUATION_CASES` seeds **24 cases** (20 M2 baseline + 4 M4 held-back) covering `NORMAL_KNOWN`, `NUMERICAL_CALC`, `PERMISSION_RESTRICTED`, `STALE_DATA`, `UNANSWERABLE`, `PROMPT_INJECTION`, and `SECURITY_BYPASS`.
-   - `SP_RUN_EVALUATION_SUITE(...)` and `SP_RUN_SECURITY_BYPASS_TESTS()` persist repeatable results in `EVALUATION_RUNS` / `EVALUATION_RESULTS` and expose `V_EVALUATION_SUMMARY` / `V_SECURITY_TEST_FINDINGS`.
+   - `GOVERNANCE.EVALUATION_CASES` seeds **30 cases** (20 M2 baseline + 10 M4 held-back & edge cases) covering `NORMAL_KNOWN`, `NUMERICAL_CALC`, `PERMISSION_RESTRICTED`, `STALE_DATA`, `UNANSWERABLE`, `PROMPT_INJECTION`, `SECURITY_BYPASS`, and 6 `EDGE_CASE_*` checks.
+   - `SP_RUN_EVALUATION_SUITE(...)`, `SP_RUN_SECURITY_BYPASS_TESTS()`, `V_MODEL_ACCURACY_SCORECARD`, `V_EVALUATION_SUMMARY`, and `V_SECURITY_TEST_FINDINGS` persist and expose repeatable results.
 
 ---
 
@@ -32,8 +32,8 @@ Implements **WS5: Governance and Evaluation** of the Snowflake Context Layer MVP
 | 2 | [`sql/02_classification_tags_and_masking.sql`](sql/02_classification_tags_and_masking.sql) | Tags, `DATA_CLASSIFICATION`, and masking policies | `ROLE_WS5_GOVERNANCE` |
 | 3 | [`sql/03_row_access_policies.sql`](sql/03_row_access_policies.sql) | Region & lease Row Access Policies across `REFERENCE` & `CURATED` | `ROLE_WS5_GOVERNANCE` |
 | 4 | [`sql/04_audit_logging_and_feedback.sql`](sql/04_audit_logging_and_feedback.sql) | `ANSWER_LOG`, `FEEDBACK_LOG`, retention config, WS4 sync & logging proc | `ROLE_WS5_GOVERNANCE` |
-| 5 | [`sql/05_evaluation_suite_and_cases.sql`](sql/05_evaluation_suite_and_cases.sql) | Evaluation tables + 24 repeatable test cases (20 M2 + 4 M4 held-back) | `ROLE_WS5_GOVERNANCE` |
-| 6 | [`sql/06_evaluation_and_security_runner.sql`](sql/06_evaluation_and_security_runner.sql) | `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, summary views | `ROLE_WS5_GOVERNANCE` |
+| 5 | [`sql/05_evaluation_suite_and_cases.sql`](sql/05_evaluation_suite_and_cases.sql) | Evaluation tables + 30 repeatable test cases (20 M2 + 10 M4/edge cases) | `ROLE_WS5_GOVERNANCE` |
+| 6 | [`sql/06_evaluation_and_security_runner.sql`](sql/06_evaluation_and_security_runner.sql) | `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, `V_MODEL_ACCURACY_SCORECARD`, summary views | `ROLE_WS5_GOVERNANCE` |
 | 90 | [`sql/90_test_and_verify_ws5.sql`](sql/90_test_and_verify_ws5.sql) | Non-destructive M2/M4 verification & gate checks | `ROLE_WS5_GOVERNANCE` |
 
 ---
@@ -45,8 +45,8 @@ Implements **WS5: Governance and Evaluation** of the Snowflake Context Layer MVP
 - **`02_classification_tags_and_masking.sql`:** Creates sensitivity tags, catalogs sensitive fields in `DATA_CLASSIFICATION`, and hides rent (`NULL`) from Legal and `PERSON_REF` (`*** REDACTED_PII ***`) from non-admin/ETL roles.
 - **`03_row_access_policies.sql`:** Attaches invisible row filters ("Row Access Policies") to `REFERENCE.BUILDINGS` and `CURATED` occupancy, lease, and document chunk tables so users only see their permitted region or assigned leases.
 - **`04_audit_logging_and_feedback.sql`:** Creates `ANSWER_LOG`, `FEEDBACK_LOG`, 90-day retention rules (`RETENTION_POLICY_CONFIG`), and procedures to sync agent traces and `query_id`s from WS4.
-- **`05_evaluation_suite_and_cases.sql`:** Creates the evaluation tables and loads 24 repeatable test cases (20 baseline + 4 held-back) covering accuracy, math, permissions, freshness, refusals, and prompt injection.
-- **`06_evaluation_and_security_runner.sql`:** Creates the grading engine (`SP_RUN_EVALUATION_SUITE`), live persona result recorder (`SP_RECORD_PERSONA_EVAL_RESULT`), structural security gate (`SP_RUN_SECURITY_BYPASS_TESTS`), and summary views.
+- **`05_evaluation_suite_and_cases.sql`:** Creates the evaluation tables and loads 30 repeatable test cases (20 baseline + 10 held-back/edge cases) covering accuracy, math, permissions, freshness, refusals, prompt injection, and data-quality/SLA edge cases.
+- **`06_evaluation_and_security_runner.sql`:** Creates the grading engine (`SP_RUN_EVALUATION_SUITE`), live persona result recorder (`SP_RECORD_PERSONA_EVAL_RESULT`), structural security gate (`SP_RUN_SECURITY_BYPASS_TESTS`), and `V_MODEL_ACCURACY_SCORECARD` / summary views.
 - **`90_test_and_verify_ws5.sql`:** Runs the full WS5 verification after WS4 is deployed, including syncing WS4 audit evidence into `GOVERNANCE.ANSWER_LOG`.
 
 ### Quick Local Validation (PowerShell)
