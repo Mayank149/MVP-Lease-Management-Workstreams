@@ -1,7 +1,7 @@
 # Technical Change Log — WS2 (Semantics & Reference) & UI Citations
 
-**Owner:** Ishita (`ROLE_WS2_SEMANTICS`)  
-**Repository:** `MVP-Lease-Management-Workstreams`  
+**Owner:** Ishita (`ROLE_WS2_SEMANTICS`)<br>
+**Repository:** `MVP-Lease-Management-Workstreams`<br>
 **Database / Schemas:** `WORKPLACE_DEV.REFERENCE`, `WORKPLACE_DEV.SEMANTIC`, `WORKPLACE_DEV.AI` (UI bridge)
 
 ---
