@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 from dotenv import load_dotenv
 import httpx
@@ -457,7 +457,45 @@ def _classify_answer_status(answer_text: str) -> str:
     return "ANSWERED"
 
 
-def _dispatch_tool_call(toolbox: SnowflakeAgentToolbox, name: str, args: dict[str, Any]) -> Any:
+ProgressCallback = Callable[[str, str], None]
+
+
+def _emit_progress(on_progress: ProgressCallback | None, stage: str, message: str) -> None:
+    if on_progress is not None:
+        try:
+            on_progress(stage, message)
+        except Exception:
+            pass
+
+
+def _describe_tool_call(name: str, args: dict[str, Any]) -> str:
+    if name == "lease_clause_search":
+        q = str(args.get("search_query") or "").strip()
+        lease = str(args.get("lease_number_filter") or "").strip()
+        bldg = str(args.get("building_filter") or "").strip()
+        scope = ", ".join(x for x in (lease, bldg) if x)
+        suffix = f" ({scope})" if scope else (f' for "{q[:45]}"' if q else "")
+        return f"Searching lease clauses in Snowflake{suffix}..."
+    if name == "data_freshness_check":
+        flt = str(args.get("dataset_filter") or "ALL").strip()
+        return f"Checking Snowflake data freshness ({flt})..."
+    if name == "supported_capabilities_check":
+        return "Checking live Snowflake Semantic Views & capabilities..."
+    if name == "inspect_semantic_schema":
+        vn = str(args.get("view_name") or "").strip()
+        return f"Inspecting Semantic View schema ({vn})..." if vn else "Inspecting WORKPLACE_DEV.SEMANTIC schema..."
+    if name == "run_governed_sql":
+        return "Executing governed SQL query in Snowflake..."
+    return f"Running tool {name}..."
+
+
+def _dispatch_tool_call(
+    toolbox: SnowflakeAgentToolbox,
+    name: str,
+    args: dict[str, Any],
+    on_progress: ProgressCallback | None = None,
+) -> Any:
+    _emit_progress(on_progress, "tool_call", _describe_tool_call(name, args))
     dispatch = {
         "lease_clause_search": toolbox.lease_clause_search,
         "data_freshness_check": toolbox.data_freshness_check,
@@ -470,7 +508,12 @@ def _dispatch_tool_call(toolbox: SnowflakeAgentToolbox, name: str, args: dict[st
         return {"error": f"Unknown tool {name}"}
     clean_args = {k: v for k, v in args.items() if v is not None}
     try:
-        return fn(**clean_args)
+        res = fn(**clean_args)
+        if name == "run_governed_sql" and isinstance(res, dict):
+            rc = res.get("row_count_returned")
+            if rc is not None:
+                _emit_progress(on_progress, "tool_done", f"Snowflake SQL returned {rc} row(s)")
+        return res
     except Exception as exc:  # surface tool/SQL errors transparently to the model
         return {"error": str(exc)}
 
@@ -482,6 +525,7 @@ def _run_gemini_loop(
     question: str,
     toolbox: SnowflakeAgentToolbox,
     gathered_tools: list[dict[str, Any]] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> str:
     contents: list[types.Content] = []
     for turn in history if isinstance(history, list) else []:
@@ -491,7 +535,12 @@ def _run_gemini_loop(
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
 
     answer_text = ""
-    for _ in range(8):
+    for step_idx in range(8):
+        _emit_progress(
+            on_progress,
+            "llm_thinking",
+            f"Gemini ({model}) is analyzing..." if step_idx == 0 else f"Gemini ({model}) is reviewing tool results (step {step_idx + 1})...",
+        )
         resp = client.models.generate_content(
             model=model,
             contents=contents,
@@ -512,7 +561,7 @@ def _run_gemini_loop(
         fn_parts: list[types.Part] = []
         for fc in fn_calls:
             args = dict(fc.args or {})
-            result = _dispatch_tool_call(toolbox, fc.name, args)
+            result = _dispatch_tool_call(toolbox, fc.name, args, on_progress=on_progress)
             if gathered_tools is not None:
                 gathered_tools.append({"name": fc.name, "args": args, "result": result})
             fn_parts.append(
@@ -524,6 +573,7 @@ def _run_gemini_loop(
         contents.append(types.Content(role="user", parts=fn_parts))
 
     if not answer_text.strip():
+        _emit_progress(on_progress, "synthesizing", f"Gemini ({model}) is formatting the final response...")
         contents.append(
             types.Content(
                 role="user",
@@ -553,6 +603,7 @@ def _post_groq_chat(
     api_key: str,
     payload: dict[str, Any],
     http_client: httpx.Client | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     primary = payload.get("model", _DEFAULT_GROQ_MODEL)
     candidates = [primary] + [m for m in _GROQ_FALLBACK_MODELS if m != primary]
@@ -563,6 +614,8 @@ def _post_groq_chat(
     last_err = ""
 
     for attempt_model in candidates:
+        if attempt_model != primary:
+            _emit_progress(on_progress, "llm_fallback", f"Switching Groq model to {attempt_model}...")
         req_payload = dict(payload)
         req_payload["model"] = attempt_model
         for retry in range(2):
@@ -579,6 +632,7 @@ def _post_groq_chat(
                 if retry == 0 and attempt_model == candidates[-1]:
                     m = re.search(r"try again in ([0-9.]+)s", resp.text)
                     wait_s = min(float(m.group(1)) + 0.5, 16.0) if m else 5.0
+                    _emit_progress(on_progress, "llm_wait", f"Groq rate limit reached — retrying in {wait_s:.1f}s...")
                     time.sleep(wait_s)
                     continue
                 break
@@ -596,6 +650,7 @@ def _run_groq_loop(
     question: str,
     toolbox: SnowflakeAgentToolbox,
     prior_tool_results: list[dict[str, Any]] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> tuple[str, str]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
     recent_history = (history[-3:] if isinstance(history, list) else [])
@@ -632,7 +687,12 @@ def _run_groq_loop(
     answer_text = ""
     used_model = groq_model
     with httpx.Client(timeout=60.0) as http_client:
-        for _ in range(8):
+        for step_idx in range(8):
+            _emit_progress(
+                on_progress,
+                "llm_thinking",
+                f"Groq ({used_model}) is analyzing..." if step_idx == 0 else f"Groq ({used_model}) is reviewing tool results (step {step_idx + 1})...",
+            )
             data = _post_groq_chat(
                 groq_api_key,
                 {
@@ -643,6 +703,7 @@ def _run_groq_loop(
                     "temperature": 0.1,
                 },
                 http_client=http_client,
+                on_progress=on_progress,
             )
             used_model = data.get("_used_model", used_model)
             msg = data["choices"][0]["message"]
@@ -666,7 +727,7 @@ def _run_groq_loop(
                     parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
                 except Exception:
                     parsed_args = {}
-                result = _dispatch_tool_call(toolbox, fn_name, parsed_args)
+                result = _dispatch_tool_call(toolbox, fn_name, parsed_args, on_progress=on_progress)
                 messages.append(
                     {
                         "role": "tool",
@@ -676,6 +737,7 @@ def _run_groq_loop(
                 )
 
         if not answer_text.strip():
+            _emit_progress(on_progress, "synthesizing", f"Groq ({used_model}) is formatting the final response...")
             messages.append(
                 {
                     "role": "user",
@@ -690,6 +752,7 @@ def _run_groq_loop(
                     "temperature": 0.1,
                 },
                 http_client=http_client,
+                on_progress=on_progress,
             )
             used_model = final_data.get("_used_model", used_model)
             answer_text = (final_data["choices"][0]["message"].get("content") or "")
@@ -705,17 +768,21 @@ def run_turn(
     *,
     groq_api_key: str | None = None,
     groq_model: str | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Run one multi-turn grounded question with automatic Groq fallback and log trace to WORKPLACE_DEV.AI."""
     started = time.perf_counter()
     toolbox = SnowflakeAgentToolbox(conn)
 
     if not thread_id:
+        _emit_progress(on_progress, "snowflake_thread", "Starting new conversation thread in Snowflake...")
         start_res = toolbox._call_json_proc(
             "CALL WORKPLACE_DEV.AI.SP_START_AGENT_THREAD(%s, %s, CURRENT_ROLE())",
             ("LOCAL_TRIAL_AGENT", "WORKPLACE_DEV.AI.WORKPLACE_CONTEXT_AGENT"),
         )
         thread_id = start_res["thread_id"]
+    else:
+        _emit_progress(on_progress, "snowflake_thread", "Loading conversation thread history from Snowflake...")
 
     history = toolbox._call_json_proc(
         "CALL WORKPLACE_DEV.AI.SP_GET_MY_THREAD_HISTORY(%s)",
@@ -734,7 +801,15 @@ def run_turn(
     if client is not None:
         gathered_tools: list[dict[str, Any]] = []
         try:
-            answer_text = _run_gemini_loop(client, model, history, question, toolbox, gathered_tools)
+            answer_text = _run_gemini_loop(
+                client,
+                model,
+                history,
+                question,
+                toolbox,
+                gathered_tools,
+                on_progress=on_progress,
+            )
             if not answer_text.strip():
                 raise RuntimeError("Gemini returned an empty response.")
         except Exception as gemini_exc:
@@ -743,6 +818,11 @@ def run_turn(
             fallback_used = True
             fallback_reason = str(gemini_exc)
             llm_provider = "groq"
+            _emit_progress(
+                on_progress,
+                "llm_fallback",
+                f"Gemini unavailable — falling back to Groq ({eff_groq_model})...",
+            )
             try:
                 answer_text, llm_model = _run_groq_loop(
                     eff_groq_key,
@@ -751,6 +831,7 @@ def run_turn(
                     question,
                     toolbox,
                     prior_tool_results=gathered_tools or None,
+                    on_progress=on_progress,
                 )
             except Exception as groq_exc:
                 raise RuntimeError(
@@ -764,12 +845,16 @@ def run_turn(
             history,
             question,
             toolbox,
+            on_progress=on_progress,
         )
     else:
         raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
     if toolbox.last_freshness is None:
+        _emit_progress(on_progress, "tool_call", "Verifying latest dataset freshness in Snowflake...")
         toolbox.data_freshness_check("ALL")
+
+    _emit_progress(on_progress, "logging", "Recording trace & WS5 governance audit log in Snowflake...")
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     status = _classify_answer_status(answer_text)

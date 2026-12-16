@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
+import time
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from google import genai
 from pydantic import BaseModel, Field
 import uvicorn
@@ -111,6 +114,62 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
     finally:
         if conn is not None:
             conn.close()
+
+
+@app.post("/api/ask/stream")
+def ask_agent_stream(req: AskRequest) -> StreamingResponse:
+    """Stream real-time background progress events (NDJSON) followed by final answer."""
+    client, model, groq_key, groq_model = _get_llm_config()
+    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    started = time.perf_counter()
+
+    def push_progress(stage: str, message: str) -> None:
+        event_q.put({
+            "type": "progress",
+            "stage": stage,
+            "message": message,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        })
+
+    def worker() -> None:
+        conn = None
+        try:
+            push_progress("connecting", f"Connecting to Snowflake under {eff_role}...")
+            conn = connect_snowflake(req.role or None)
+            out = run_turn(
+                conn,
+                client,
+                model,
+                req.question.strip(),
+                req.thread_id or None,
+                groq_api_key=groq_key,
+                groq_model=groq_model,
+                on_progress=push_progress,
+            )
+            out["role"] = eff_role
+            event_q.put({"type": "result", "data": out})
+        except Exception as exc:
+            event_q.put({"type": "error", "detail": str(exc)})
+        finally:
+            if conn is not None:
+                conn.close()
+            event_q.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def ndjson_iter():
+        while True:
+            item = event_q.get()
+            if item is None:
+                break
+            yield json.dumps(item, default=str) + "\n"
+
+    return StreamingResponse(
+        ndjson_iter(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _sync_governance_feedback_logs() -> None:
@@ -669,6 +728,66 @@ _HTML_PAGE = """<!DOCTYPE html>
       color: var(--muted);
       font-weight: 600;
     }
+    /* Live Background Activity Indicator */
+    .progress-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #e0f2fe;
+    }
+    .progress-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: pulseGlow 1.3s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes pulseGlow {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+    .progress-timer {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-left: 2px;
+      border-left: 2px solid var(--border);
+      margin-left: 4px;
+    }
+    .progress-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .progress-step.active { color: #bae6fd; font-weight: 500; }
+    .progress-step.done { color: #86efac; }
+    .progress-step.warn { color: #fcd34d; }
+    .step-icon { width: 14px; text-align: center; flex-shrink: 0; }
     .msg-body { word-break: break-word; }
     .msg-body > *:first-child { margin-top: 0; }
     .msg-body > *:last-child { margin-bottom: 0; }
@@ -1758,15 +1877,75 @@ _HTML_PAGE = """<!DOCTYPE html>
       } catch (_) {}
     }
 
+    function createThinkingBubble(roleName) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg assistant";
+
+      const header = document.createElement("div");
+      header.className = "msg-header";
+      header.innerHTML = `<div class="msg-sender">Assistant</div><span class="role-chip">${escapeHtml(roleName)}</span>`;
+      wrap.appendChild(header);
+
+      const box = document.createElement("div");
+      box.className = "progress-box";
+      box.innerHTML = `
+        <div class="progress-head">
+          <div class="progress-title">
+            <span class="pulse-dot"></span>
+            <span class="progress-current">Starting request...</span>
+          </div>
+          <span class="progress-timer">0.0s</span>
+        </div>
+        <div class="progress-steps"></div>
+      `;
+      wrap.appendChild(box);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+
+      const currentEl = box.querySelector(".progress-current");
+      const timerEl = box.querySelector(".progress-timer");
+      const stepsEl = box.querySelector(".progress-steps");
+      const t0 = performance.now();
+      const timerId = setInterval(() => {
+        timerEl.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }, 100);
+
+      let activeStepEl = null;
+      return {
+        update(stage, message) {
+          currentEl.textContent = message;
+          if (activeStepEl) {
+            activeStepEl.classList.remove("active");
+            if (!activeStepEl.classList.contains("warn")) {
+              activeStepEl.classList.add("done");
+            }
+            const icon = activeStepEl.querySelector(".step-icon");
+            if (icon && icon.textContent === "●") icon.textContent = "✓";
+          }
+          const row = document.createElement("div");
+          const isWarn = stage === "llm_fallback" || stage === "llm_wait";
+          row.className = `progress-step ${isWarn ? "warn" : "active"}`;
+          row.innerHTML = `<span class="step-icon">${isWarn ? "!" : "●"}</span><span>${escapeHtml(message)}</span>`;
+          stepsEl.appendChild(row);
+          activeStepEl = row;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        },
+        cleanup() {
+          clearInterval(timerId);
+          wrap.remove();
+        }
+      };
+    }
+
     async function sendQuestion(question) {
       if (!question.trim() || sendBtn.disabled) return;
       appendMessage("user", question);
       inputEl.value = "";
       sendBtn.disabled = true;
-      const thinking = appendMessage("assistant", "*Querying Snowflake under `" + roleSelect.value + "`...*");
+      const thinking = createThinkingBubble(roleSelect.value);
 
       try {
-        const res = await fetch("/api/ask", {
+        const res = await fetch("/api/ask/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1775,19 +1954,65 @@ _HTML_PAGE = """<!DOCTYPE html>
             role: roleSelect.value
           })
         });
-        const data = await res.json();
-        thinking.remove();
-        if (!res.ok) {
-          appendMessage("assistant", `**Error:** ${data.detail || res.statusText}`, { answer_status: "ERROR", role: roleSelect.value });
+
+        if (!res.ok || !res.body) {
+          let detail = res.statusText;
+          try {
+            const errJson = await res.json();
+            detail = errJson.detail || detail;
+          } catch (_) {}
+          thinking.cleanup();
+          appendMessage("assistant", `**Error:** ${detail}`, { answer_status: "ERROR", role: roleSelect.value });
           return;
         }
-        setThread(data.thread_id);
-        appendMessage("assistant", data.answer || "(empty response)", data);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalPayload = null;
+        let streamErr = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed);
+            if (evt.type === "progress") {
+              thinking.update(evt.stage, evt.message);
+            } else if (evt.type === "result") {
+              finalPayload = evt.data;
+            } else if (evt.type === "error") {
+              streamErr = evt.detail || "Unknown error";
+            }
+          }
+        }
+        if (buffer.trim()) {
+          const evt = JSON.parse(buffer.trim());
+          if (evt.type === "result") finalPayload = evt.data;
+          else if (evt.type === "error") streamErr = evt.detail || "Unknown error";
+        }
+
+        thinking.cleanup();
+        if (streamErr) {
+          appendMessage("assistant", `**Error:** ${streamErr}`, { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        if (!finalPayload) {
+          appendMessage("assistant", "**Error:** Empty stream response from server.", { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        setThread(finalPayload.thread_id);
+        appendMessage("assistant", finalPayload.answer || "(empty response)", finalPayload);
         if (AUDIT_ALLOWED.has(roleSelect.value)) {
           loadTraces();
         }
       } catch (err) {
-        thinking.remove();
+        thinking.cleanup();
         appendMessage("assistant", `**Request failed:** ${err.message}`, { answer_status: "ERROR", role: roleSelect.value });
       } finally {
         sendBtn.disabled = false;
@@ -1878,8 +2103,11 @@ _HTML_PAGE = """<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    """Serve the WS4 chat web interface."""
-    return HTMLResponse(_HTML_PAGE)
+    """Serve the WS4 chat web interface without browser caching."""
+    return HTMLResponse(
+        _HTML_PAGE,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 if __name__ == "__main__":
