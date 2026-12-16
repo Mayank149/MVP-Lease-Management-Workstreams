@@ -59,8 +59,9 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 - [`docs/AGENT_TOOLS_AND_CONTRACTS.md`](docs/AGENT_TOOLS_AND_CONTRACTS.md) — Tool specifications, execution rights, and WS2/WS5 integration contracts
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Snowflake troubleshooting & action guide
 - [`scripts/deploy_ws4.ps1`](scripts/deploy_ws4.ps1) & [`scripts/verify_ws4.ps1`](scripts/verify_ws4.ps1) — Dry-run & CLI runners
-- [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local CLI agent bridge (Gemini primary + automatic Groq fallback with `429`/`404` model cascade, mid-turn tool-result preservation, progress callbacks, deterministic confidence scoring, and Rules 8–9 prompt discipline) executing governed Snowflake tools under `CURRENT_ROLE()` and logging to `AI.AGENT_INTERACTION_TRACES` and `GOVERNANCE.ANSWER_LOG`
-- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — Local FastAPI web chat UI (`http://127.0.0.1:8000`) with NDJSON live progress streaming (`/api/ask/stream`), underlined hover citations (`#citeTooltip`), `Semantics` / `Freshness` / `LLM` badges, answer confidence footer, per-role Snowflake credential routing (`USE SECONDARY ROLES NONE` for personas), Audit Log & Feedback drawers, and WS5 Model Accuracy Scorecard (`ROLE_WS1_PLATFORM_ADMIN` / `ROLE_WS5_GOVERNANCE`)
+- [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local CLI agent bridge (Gemini primary + fail-fast Groq fallback on `429`/quota with `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` cascade, mid-turn tool-result preservation, per-query token usage tracking, `SP_GET_DATA_FRESHNESS` `'ALL'` fallback, progress callbacks, deterministic confidence scoring, and Rules 8–9 prompt discipline) executing governed Snowflake tools under `CURRENT_ROLE()` and logging to `AI.AGENT_INTERACTION_TRACES` and `GOVERNANCE.ANSWER_LOG`
+- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — Local FastAPI web chat UI (`http://127.0.0.1:8000`) with NDJSON live progress streaming (`/api/ask/stream`), typing-bar Suggested Prompts dropdown (`#promptSuggestions`), underlined hover citations (`#citeTooltip`), conditional `Semantics:` / `Freshness:` / `LLM:` / `Tokens:` badges, SQL Query Lineage modal (`/api/lineage`), answer confidence footer, per-role Snowflake credential routing (`USE SECONDARY ROLES NONE` for personas), Audit Log & Feedback drawers, and WS5 Model Accuracy Scorecard (`ROLE_WS1_PLATFORM_ADMIN` / `ROLE_WS5_GOVERNANCE`)
+- [`scripts/sql_lineage.py`](scripts/sql_lineage.py) & [`scripts/test_sql_lineage.py`](scripts/test_sql_lineage.py) — Deterministic SQL lineage parser (tables, CTEs, joins, filters, `SEMANTIC_VIEW(...)`, column-level lineage, write targets) and pytest unit tests powering `/api/lineage`
 
 ### Non-Billable Trial Web Chat UI (Optional Local Bridge)
 On unverified 30-day Snowflake trials where `EMBED_TEXT_768`, `AI_COMPLETE`, and `DATA_AGENT_RUN` (`code 399504`) are disabled:
@@ -77,4 +78,5 @@ Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\lo
 ```powershell
 .\ws4_agents_search\scripts\deploy_ws4.ps1 -DryRun
 .\ws4_agents_search\scripts\verify_ws4.ps1 -DryRun
+python -m pytest .\ws4_agents_search\scripts\test_sql_lineage.py -v
 ```

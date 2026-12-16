@@ -116,9 +116,9 @@ This guide lists every Snowflake prerequisite, privilege gap, Cortex limitation,
    - `02_custom_tools_freshness_and_search.sql` (`SP_SEARCH_LEASE_CLAUSES`) automatically uses `FN_SCORE_LEASE_CHUNK` (`search_mode: "TRIAL_BM25_SYNONYM"`) when `LEASE_CHUNKS_SEARCH` is absent, enforcing WS5 Row Access Policies under `EXECUTE AS CALLER`.
 2. **Trace Error Handling (`03`):**
    - `SP_RUN_AGENT_WITH_TRACE` detects `code` / `error_code` / empty `content` from `DATA_AGENT_RUN` and records `ANSWER_STATUS = 'ERROR'` with `raw_resp:message`.
-3. **Local Web Chat UI & CLI Bridge (`scripts/web_trial_agent.py` & `scripts/local_trial_agent.py`):**
-   - Runs `google-genai` (`gemini-3.5-flash-lite` default; `gemini-2.5-flash` returns `404 NOT_FOUND` for new keys) with automatic **Groq fallback** (`GROQ_API_KEY` + `GROQ_MODEL`, cascading `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` on `429`/`404`, reusing `httpx.Client` and preserving `prior_tool_results` on mid-turn fallback).
-   - Executes `SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, read-only SQL against `SEMANTIC` / `CURATED`, thread/trace logging, and feedback inside Snowflake under the caller's role (`USE SECONDARY ROLES NONE` for personas), while enforcing Rule 8 so unmatched entities do not dump data from other buildings.
+3. **Local Web Chat UI & CLI Bridge (`scripts/web_trial_agent.py`, `scripts/local_trial_agent.py`, `scripts/sql_lineage.py`):**
+   - Runs `google-genai` (`gemini-3.5-flash-lite` default; `gemini-2.5-flash` returns `404 NOT_FOUND` for new keys) with fail-fast automatic **Groq fallback** (`GROQ_API_KEY` + `GROQ_MODEL`, cascading `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` on `429`/`404`, skipping Gemini retry sleeps when Groq is configured or quota is exhausted, reusing `httpx.Client`, and preserving `prior_tool_results` on mid-turn fallback).
+   - Executes `SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS` (auto-falling back to `'ALL'` if an unsupported filter matches 0 datasets), `SP_LIST_SUPPORTED_CAPABILITIES`, read-only SQL against `SEMANTIC` / `CURATED`, thread/trace logging, token-usage tracking, deterministic SQL lineage parsing (`sql_lineage.py`), and feedback inside Snowflake under the caller's role (`USE SECONDARY ROLES NONE` for personas), while enforcing Rule 8 so unmatched entities do not dump data from other buildings.
 
 ---
 
