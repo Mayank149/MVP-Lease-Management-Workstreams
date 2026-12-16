@@ -73,3 +73,5 @@ Chronological record of workstream implementation, live Snowflake deployment, an
 4. **Agent Prompt & Fallback Efficiency Hardening (`ws4_agents_search/scripts/local_trial_agent.py`)**
    - Added Rule 8 (`Missing or Unmatched Entities`) to `_SYSTEM_INSTRUCTION` so unmatched building/address/floor/lease queries (e.g., `121 Collins Street`) state cleanly that no matching records were found without running extra enumeration queries or dumping data from other buildings.
    - Reused a single `httpx.Client` across Groq tool-calling rounds and preserved `prior_tool_results` on mid-turn Gemini → Groq fallback so already-executed Snowflake queries are not repeated.
+5. **Human-Readable Data Age in Freshness Badge (`local_trial_agent.py`, `web_trial_agent.py`)**
+   - Updated the Freshness badge and `GOVERNANCE.ANSWER_LOG.FRESHNESS_STATUS` to show human-readable ingestion age in brackets (e.g., `STALE_INGESTION (2d old)`, `AGING_INGESTION (4h old)`, `FRESH_INGESTION (5m old)`), color-coded by status.
