@@ -271,6 +271,7 @@ class SnowflakeAgentToolbox:
 
 _GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 _DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+_GROQ_FALLBACK_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 
 _TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -469,18 +470,40 @@ def _run_gemini_loop(
 
 
 def _post_groq_chat(api_key: str, payload: dict[str, Any]) -> dict[str, Any]:
-    resp = httpx.post(
-        _GROQ_CHAT_URL,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=60.0,
-    )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Groq API error {resp.status_code}: {resp.text[:300]}")
-    return resp.json()
+    primary = payload.get("model", _DEFAULT_GROQ_MODEL)
+    candidates = [primary] + [m for m in _GROQ_FALLBACK_MODELS if m != primary]
+    last_err = ""
+
+    for attempt_model in candidates:
+        req_payload = dict(payload)
+        req_payload["model"] = attempt_model
+        for retry in range(2):
+            resp = httpx.post(
+                _GROQ_CHAT_URL,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=req_payload,
+                timeout=60.0,
+            )
+            if resp.status_code < 400:
+                data = resp.json()
+                data["_used_model"] = attempt_model
+                return data
+            last_err = f"Groq API error {resp.status_code}: {resp.text[:300]}"
+            if resp.status_code == 429:
+                if retry == 0 and attempt_model == candidates[-1]:
+                    m = re.search(r"try again in ([0-9.]+)s", resp.text)
+                    wait_s = min(float(m.group(1)) + 0.5, 16.0) if m else 5.0
+                    time.sleep(wait_s)
+                    continue
+                break
+            if resp.status_code == 404:
+                break
+            raise RuntimeError(last_err)
+
+    raise RuntimeError(last_err)
 
 
 def _run_groq_loop(
@@ -489,27 +512,30 @@ def _run_groq_loop(
     history: Any,
     question: str,
     toolbox: SnowflakeAgentToolbox,
-) -> str:
+) -> tuple[str, str]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
-    for turn in history if isinstance(history, list) else []:
+    recent_history = (history[-3:] if isinstance(history, list) else [])
+    for turn in recent_history:
         messages.append({"role": "user", "content": turn["question"]})
         if turn.get("answer"):
-            messages.append({"role": "assistant", "content": turn["answer"]})
+            messages.append({"role": "assistant", "content": str(turn["answer"])[:1200]})
     messages.append({"role": "user", "content": question})
 
     groq_tools = _build_groq_tools()
     answer_text = ""
+    used_model = groq_model
     for _ in range(8):
         data = _post_groq_chat(
             groq_api_key,
             {
-                "model": groq_model,
+                "model": used_model,
                 "messages": messages,
                 "tools": groq_tools,
                 "tool_choice": "auto",
                 "temperature": 0.1,
             },
         )
+        used_model = data.get("_used_model", used_model)
         msg = data["choices"][0]["message"]
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
@@ -532,11 +558,14 @@ def _run_groq_loop(
             except Exception:
                 parsed_args = {}
             result = _dispatch_tool_call(toolbox, fn_name, parsed_args)
+            serialized = json.dumps(result, default=str)
+            if len(serialized) > 4000:
+                serialized = serialized[:4000] + "...(truncated)"
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),
-                    "content": json.dumps(result, default=str),
+                    "content": serialized,
                 }
             )
 
@@ -550,13 +579,14 @@ def _run_groq_loop(
         final_data = _post_groq_chat(
             groq_api_key,
             {
-                "model": groq_model,
+                "model": used_model,
                 "messages": messages,
                 "temperature": 0.1,
             },
         )
+        used_model = final_data.get("_used_model", used_model)
         answer_text = (final_data["choices"][0]["message"].get("content") or "")
-    return answer_text
+    return answer_text, used_model
 
 
 def run_turn(
@@ -608,15 +638,14 @@ def run_turn(
             llm_model = eff_groq_model
             toolbox = SnowflakeAgentToolbox(conn)
             try:
-                answer_text = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
+                answer_text, llm_model = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
             except Exception as groq_exc:
                 raise RuntimeError(
                     f"Gemini failed ({gemini_exc}) and Groq fallback failed ({groq_exc})."
                 ) from groq_exc
     elif eff_groq_key:
         llm_provider = "groq"
-        llm_model = eff_groq_model
-        answer_text = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
+        answer_text, llm_model = _run_groq_loop(eff_groq_key, eff_groq_model, history, question, toolbox)
     else:
         raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
 
