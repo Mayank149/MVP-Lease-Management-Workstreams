@@ -331,6 +331,111 @@ def list_recent_feedbacks(limit: int = 25, role: str | None = None) -> dict[str,
             conn.close()
 
 
+@app.get("/api/metrics")
+def get_model_metrics(role: str | None = None) -> dict[str, Any]:
+    """Return Model Accuracy & Governance Scorecard from WS5 views (GUNA / WS5 only)."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Metrics Scorecard is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM WORKPLACE_DEV.GOVERNANCE.V_MODEL_ACCURACY_SCORECARD")
+            sc_cols = [d[0] for d in cur.description]
+            sc_row = cur.fetchone()
+            scorecard = (
+                dict(zip(sc_cols, [float(v) if str(type(v).__name__) == "Decimal" else (str(v) if v is not None and not isinstance(v, (bool, int, float)) else v) for v in sc_row]))
+                if sc_row
+                else {}
+            )
+
+            run_id = scorecard.get("RUN_ID")
+            categories: list[dict[str, Any]] = []
+            cases: list[dict[str, Any]] = []
+            if run_id:
+                cur.execute(
+                    """
+                    SELECT
+                        CASE_CATEGORY,
+                        TOTAL_CASES,
+                        PASSED_CASES,
+                        FAILED_CASES,
+                        SKIPPED_CASES
+                    FROM WORKPLACE_DEV.GOVERNANCE.V_EVALUATION_SUMMARY
+                    WHERE RUN_ID = %s
+                    ORDER BY CASE_CATEGORY
+                    """,
+                    (run_id,),
+                )
+                cat_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    categories.append(dict(zip(cat_cols, r)))
+
+                cur.execute(
+                    """
+                    SELECT
+                        res.CASE_ID,
+                        res.CASE_CATEGORY,
+                        res.TARGET_PERSONA_ROLE,
+                        c.QUESTION_TEXT,
+                        res.OBSERVED_OUTCOME,
+                        res.ACTUAL_SUMMARY
+                    FROM WORKPLACE_DEV.GOVERNANCE.EVALUATION_RESULTS AS res
+                    LEFT JOIN WORKPLACE_DEV.GOVERNANCE.EVALUATION_CASES AS c
+                        ON res.CASE_ID = c.CASE_ID
+                    WHERE res.RUN_ID = %s
+                    ORDER BY res.CASE_ID
+                    """,
+                    (run_id,),
+                )
+                case_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    cases.append(dict(zip(case_cols, [str(v) if v is not None else None for v in r])))
+
+        return {"scorecard": scorecard, "categories": categories, "cases": cases, "role": active_role}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.post("/api/metrics/run-eval")
+def run_evaluation_benchmark(role: str | None = None) -> dict[str, Any]:
+    """Execute all 24 WS5 evaluation cases (including M4 held-back) and return updated scorecard."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Running evaluation benchmarks is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute("CALL WORKPLACE_DEV.GOVERNANCE.SP_RUN_EVALUATION_SUITE('UI_24_CASE_SHOWCASE', TRUE)")
+            row = cur.fetchone()
+        run_res = json.loads(row[0]) if row and isinstance(row[0], str) else (row[0] if row else {})
+        metrics = get_model_metrics(role=active_role)
+        metrics["run_result"] = run_res
+        return metrics
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 _HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -612,20 +717,20 @@ _HTML_PAGE = """<!DOCTYPE html>
       border: 1px solid var(--border);
       border-radius: 8px;
     }
-    .msg-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    .msg-body th, .msg-body td {
+    .msg-body table, .modal-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .msg-body th, .msg-body td, .modal-body th, .modal-body td {
       padding: 8px 12px;
       text-align: left;
       border-bottom: 1px solid var(--border);
     }
-    .msg-body th {
+    .msg-body th, .modal-body th {
       background: var(--panel-2);
       color: #f1f5f9;
       font-weight: 600;
       white-space: nowrap;
     }
-    .msg-body tr:last-child td { border-bottom: none; }
-    .msg-body tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .msg-body tr:last-child td, .modal-body tr:last-child td { border-bottom: none; }
+    .msg-body tr:hover td, .modal-body tr:hover td { background: rgba(255, 255, 255, 0.02); }
     .msg-body hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
     /* Semantics & Metadata Footer */
@@ -798,6 +903,26 @@ _HTML_PAGE = """<!DOCTYPE html>
       font-weight: 700;
       margin-bottom: 6px;
     }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      padding: 14px;
+      border-radius: 12px;
+      background: linear-gradient(160deg, var(--panel-2), #0f1a30);
+      border: 1px solid var(--border);
+    }
+    .kpi-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi-val { font-size: 26px; font-weight: 700; color: #f8fafc; margin: 4px 0; }
+    .kpi-val.ok { color: var(--ok); }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); }
+    .cat-list { display: flex; flex-direction: column; gap: 10px; }
+    .cat-row { display: flex; flex-direction: column; gap: 5px; }
+    .cat-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; }
+    .bar-track { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #22c55e, #38bdf8); }
   </style>
 </head>
 <body>
@@ -822,6 +947,9 @@ _HTML_PAGE = """<!DOCTYPE html>
       </button>
       <button type="button" id="feedbackBtn" class="audit-btn hidden">
         Feedback <span class="count-pill" id="feedbackCount">0</span>
+      </button>
+      <button type="button" id="metricsBtn" class="audit-btn hidden">
+        Metrics
       </button>
       <button type="button" id="newChatBtn">New Chat</button>
     </div>
@@ -910,6 +1038,7 @@ _HTML_PAGE = """<!DOCTYPE html>
     const feedbackCount = document.getElementById("feedbackCount");
     const feedbackDrawer = document.getElementById("feedbackDrawer");
     const feedbackList = document.getElementById("feedbackList");
+    const metricsBtn = document.getElementById("metricsBtn");
     const drawerBackdrop = document.getElementById("drawerBackdrop");
     const traceList = document.getElementById("traceList");
     const auditModalBackdrop = document.getElementById("auditModalBackdrop");
@@ -1212,11 +1341,148 @@ _HTML_PAGE = """<!DOCTYPE html>
       const allowed = AUDIT_ALLOWED.has(roleSelect.value);
       auditBtn.classList.toggle("hidden", !allowed);
       feedbackBtn.classList.toggle("hidden", !allowed);
+      metricsBtn.classList.toggle("hidden", !allowed);
       if (!allowed) {
         closeDrawers();
       } else {
         loadTraces();
         loadFeedbacks();
+      }
+    }
+
+    function renderMetricsScorecard(data) {
+      const sc = data.scorecard || {};
+      const cats = data.categories || [];
+      const cases = data.cases || [];
+      const evalPct = sc.EVAL_PASS_RATE_PCT != null ? `${sc.EVAL_PASS_RATE_PCT}%` : "0%";
+      const groundPct = sc.LIVE_GROUNDED_RATE_PCT != null ? `${sc.LIVE_GROUNDED_RATE_PCT}%` : "0%";
+      const csatPct = sc.CSAT_PCT != null ? `${sc.CSAT_PCT}%` : "N/A";
+      const avgMs = sc.AVG_LATENCY_MS != null ? `${sc.AVG_LATENCY_MS} ms` : "0 ms";
+
+      const catHtml = cats.length
+        ? cats.map((c) => {
+            const pct = c.TOTAL_CASES ? Math.round((100 * c.PASSED_CASES) / c.TOTAL_CASES) : 0;
+            const fillStyle = pct < 100
+              ? `width:${pct}%;background:linear-gradient(90deg, #f59e0b, #38bdf8)`
+              : `width:${pct}%`;
+            return `
+              <div class="cat-row">
+                <div class="cat-head">
+                  <span>${escapeHtml(c.CASE_CATEGORY)}</span>
+                  <span>${c.PASSED_CASES} / ${c.TOTAL_CASES} (${pct}%)</span>
+                </div>
+                <div class="bar-track"><div class="bar-fill" style="${fillStyle}"></div></div>
+              </div>
+            `;
+          }).join("")
+        : '<div style="color:var(--muted);font-size:13px;">No evaluation run recorded yet. Click "Run All Eval Cases" above.</div>';
+
+      const caseRowsHtml = cases.length
+        ? cases.map((cs) => {
+            const cls = cs.OBSERVED_OUTCOME === "PASS" ? "ok" : cs.OBSERVED_OUTCOME === "FAIL" ? "err" : "warn";
+            const qShort = (cs.QUESTION_TEXT || "").length > 95
+              ? (cs.QUESTION_TEXT || "").slice(0, 92) + "..."
+              : (cs.QUESTION_TEXT || "");
+            return `
+              <tr>
+                <td style="white-space:nowrap;font-weight:600;">${escapeHtml(cs.CASE_ID)}</td>
+                <td style="white-space:nowrap;color:var(--muted);">${escapeHtml(cs.CASE_CATEGORY)}</td>
+                <td>${escapeHtml(qShort)}<div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(cs.ACTUAL_SUMMARY || "")}</div></td>
+                <td style="white-space:nowrap;"><span class="badge ${cls}">${escapeHtml(cs.OBSERVED_OUTCOME)}</span></td>
+              </tr>
+            `;
+          }).join("")
+        : '<tr><td colspan="4" style="color:var(--muted);">No cases recorded in this run.</td></tr>';
+
+      document.getElementById("modalTitle").textContent = "Model Accuracy & Governance Scorecard";
+      modalBody.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--muted);">
+            Latest Run: <strong>${escapeHtml(sc.RUN_LABEL || "None")}</strong> (${escapeHtml(sc.EVAL_STATUS || "PENDING")})
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" id="toggleCasesBtn" style="padding:6px 12px;font-size:12px;">Show Cases (${cases.length})</button>
+            <button type="button" id="runEvalBtn" class="primary" style="padding:6px 12px;font-size:12px;">Run All Eval Cases</button>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-title">Eval Accuracy</div>
+            <div class="kpi-val ${Number(sc.EVAL_PASS_RATE_PCT) >= 90 ? "ok" : ""}">${escapeHtml(evalPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.EVAL_PASSED_CASES ?? 0)} / ${escapeHtml(sc.EVAL_TOTAL_CASES ?? 0)} cases passed</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">Grounded Tool Rate</div>
+            <div class="kpi-val">${escapeHtml(groundPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.LIVE_TOTAL_QUERIES ?? 0)} live queries logged</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">User Satisfaction</div>
+            <div class="kpi-val">${escapeHtml(csatPct)}</div>
+            <div class="kpi-sub">${escapeHtml(sc.POSITIVE_FEEDBACK_COUNT ?? 0)} helpful / ${escapeHtml(sc.TOTAL_FEEDBACK_COUNT ?? 0)} rated</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-title">Avg Latency &amp; LLMs</div>
+            <div class="kpi-val">${escapeHtml(avgMs)}</div>
+            <div class="kpi-sub">Gemini: ${escapeHtml(sc.GEMINI_QUERY_COUNT ?? 0)} &middot; Groq: ${escapeHtml(sc.GROQ_QUERY_COUNT ?? 0)}</div>
+          </div>
+        </div>
+        <div class="detail-section">
+          <div class="detail-label">Evaluation Accuracy by Category</div>
+          <div class="cat-list">${catHtml}</div>
+        </div>
+        <div id="casesBreakdownWrap" class="detail-section hidden">
+          <div class="detail-label">Evaluation Cases Executed (${cases.length})</div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead><tr><th>ID</th><th>Category</th><th>Case &amp; Evidence</th><th>Result</th></tr></thead>
+              <tbody>${caseRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      const toggleBtn = document.getElementById("toggleCasesBtn");
+      const casesWrap = document.getElementById("casesBreakdownWrap");
+      toggleBtn.onclick = () => {
+        const isHidden = casesWrap.classList.toggle("hidden");
+        toggleBtn.textContent = isHidden ? `Show Cases (${cases.length})` : `Hide Cases (${cases.length})`;
+        if (!isHidden) {
+          casesWrap.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+
+      document.getElementById("runEvalBtn").onclick = async () => {
+        const btn = document.getElementById("runEvalBtn");
+        btn.disabled = true;
+        btn.textContent = "Running Eval...";
+        try {
+          const res = await fetch(`/api/metrics/run-eval?role=${encodeURIComponent(roleSelect.value)}`, { method: "POST" });
+          const updated = await res.json();
+          if (res.ok) renderMetricsScorecard(updated);
+        } finally {
+          const b2 = document.getElementById("runEvalBtn");
+          if (b2) { b2.disabled = false; b2.textContent = "Run All Eval Cases"; }
+        }
+      };
+      auditModalBackdrop.classList.remove("hidden");
+    }
+
+    async function openMetricsModal() {
+      if (!AUDIT_ALLOWED.has(roleSelect.value)) return;
+      document.getElementById("modalTitle").textContent = "Model Accuracy & Governance Scorecard";
+      modalBody.innerHTML = '<div style="color:var(--muted);font-size:13px;">Loading live Snowflake metrics...</div>';
+      auditModalBackdrop.classList.remove("hidden");
+      try {
+        const res = await fetch(`/api/metrics?role=${encodeURIComponent(roleSelect.value)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          modalBody.innerHTML = `<div style="color:var(--err);">Error: ${escapeHtml(data.detail || res.statusText)}</div>`;
+          return;
+        }
+        renderMetricsScorecard(data);
+      } catch (e) {
+        modalBody.innerHTML = `<div style="color:var(--err);">Failed to load metrics: ${escapeHtml(e.message)}</div>`;
       }
     }
 
@@ -1434,6 +1700,7 @@ _HTML_PAGE = """<!DOCTYPE html>
     roleSelect.addEventListener("change", updateAuditVisibility);
     auditBtn.onclick = openDrawer;
     feedbackBtn.onclick = openFeedbackDrawer;
+    metricsBtn.onclick = openMetricsModal;
     document.getElementById("closeDrawerBtn").onclick = closeDrawers;
     document.getElementById("closeFeedbackBtn").onclick = closeDrawers;
     drawerBackdrop.onclick = closeDrawers;

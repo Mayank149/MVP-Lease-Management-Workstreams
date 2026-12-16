@@ -21,7 +21,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 | **WS2** | Ishita | Semantics and Reference | `REFERENCE.*`, `SEMANTIC.*` (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Deployed & Verified | [ws2_semantics/](ws2_semantics/README.md) |
 | **WS3** | Pawani | Data and Freshness | `RAW.*`, `CURATED.*`, `AI_PARSE_DOCUMENT`, DMFs | Deployed & Verified | [ws3_data_freshness/](ws3_data_freshness/README.md) |
 | **WS4** | Surya | Agents and Search | `AI.*`, Cortex Search, Custom Tools, Local/Web Assistant (`web_trial_agent.py`) | Deployed & Live (Web UI + Gemini/Groq) | [ws4_agents_search/](ws4_agents_search/README.md) |
-| **WS5** | Mayank Bansal | Governance and Evaluation | `GOVERNANCE.*`, RAPs, Masking, Tags, Audit/Feedback Logs, 24 Eval Cases | Deployed (20/20 Baseline Eval Passed) | [ws5_governance_evaluation/](ws5_governance_evaluation/README.md) |
+| **WS5** | Mayank Bansal | Governance and Evaluation | `GOVERNANCE.*`, RAPs, Masking, Tags, Audit/Feedback Logs, 30 Eval Cases | Deployed (20/20 Baseline, 28/30 Full Edge-Case Benchmark) | [ws5_governance_evaluation/](ws5_governance_evaluation/README.md) |
 
 ---
 
@@ -109,9 +109,9 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## WS5: Governance and Evaluation (Mayank Bansal)
 
-**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), persists auditable runs and LLM provider/model info in `ANSWER_LOG` and `FEEDBACK_LOG`, and runs a 24-case evaluation suite plus a multi-session persona/adversarial security harness.
+**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), persists auditable runs and LLM provider/model info in `ANSWER_LOG` and `FEEDBACK_LOG`, and powers a 30-case evaluation suite plus a live **Metrics** Scorecard (`V_MODEL_ACCURACY_SCORECARD`).
 
-- **Key Components:** `ROLE_PERMISSION_MATRIX`, `USER_REGION`, `LEGAL_ASSIGNMENT`, `DATA_CLASSIFICATION`, classification tags, Row Access & Masking Policies, `ANSWER_LOG`, `FEEDBACK_LOG`, `RETENTION_POLICY_CONFIG`, `EVALUATION_CASES` (20 M2 + 4 M4 held-back), `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, and `scripts/run_persona_security_eval.ps1`.
+- **Key Components:** `ROLE_PERMISSION_MATRIX`, `USER_REGION`, `LEGAL_ASSIGNMENT`, `DATA_CLASSIFICATION`, classification tags, Row Access & Masking Policies, `ANSWER_LOG`, `FEEDBACK_LOG`, `RETENTION_POLICY_CONFIG`, `EVALUATION_CASES` (20 M2 + 10 M4/edge cases), `V_MODEL_ACCURACY_SCORECARD`, `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, and `scripts/run_persona_security_eval.ps1`.
 - **Execution Order & File Guide:** See [ws5_governance_evaluation/README.md](ws5_governance_evaluation/README.md) (`00`–`06`, `90`).
 - **Local Validation:**
   ```powershell
