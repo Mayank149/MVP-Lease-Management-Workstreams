@@ -98,7 +98,7 @@ This guide lists every Snowflake prerequisite, privilege gap, Cortex limitation,
 **Why:** Persona roles are assigned to specific demo users in WS1's `sql/04b_user_role_assignments.sql` (and rolled up to `ROLE_WS1_PLATFORM_ADMIN`, not `ROLE_WS4_AGENTS`).
 
 **What to do:**
-- Ensure your Snowflake username is mapped to the Persona roles in `sql/04b_user_role_assignments.sql` (or test Persona queries via `ROLE_WS1_PLATFORM_ADMIN` / dedicated demo user accounts). Note that selecting a Persona role in `web_trial_agent.py` or `90_test_and_verify_ws4.sql` requires the signed-in `SNOWFLAKE_USER` to hold that role (otherwise Snowflake rejects `USE ROLE ROLE_PERSONA_*` with `Requested role ... is not assigned to the executing user`).
+- Ensure your Snowflake username is mapped to the Persona roles in `sql/04b_user_role_assignments.sql`, or configure dedicated per-role credentials (`SNOWFLAKE_USER_<SUFFIX>` / `SNOWFLAKE_PASSWORD_<SUFFIX>` such as `SNOWFLAKE_USER_LEGAL`, `SNOWFLAKE_USER_LEADERSHIP_APAC`, `SNOWFLAKE_USER_FINANCE`) in `ws4_agents_search/.env`. Note that selecting a Persona role in `web_trial_agent.py` or `90_test_and_verify_ws4.sql` requires the executing Snowflake user to hold that role (otherwise Snowflake rejects `USE ROLE ROLE_PERSONA_*` with `Requested role ... is not assigned to the executing user`), and `local_trial_agent.py` enforces `USE SECONDARY ROLES NONE` for all `ROLE_PERSONA_*` connections.
 
 ---
 
@@ -117,7 +117,8 @@ This guide lists every Snowflake prerequisite, privilege gap, Cortex limitation,
 2. **Trace Error Handling (`03`):**
    - `SP_RUN_AGENT_WITH_TRACE` detects `code` / `error_code` / empty `content` from `DATA_AGENT_RUN` and records `ANSWER_STATUS = 'ERROR'` with `raw_resp:message`.
 3. **Local Web Chat UI & CLI Bridge (`scripts/web_trial_agent.py` & `scripts/local_trial_agent.py`):**
-   - Runs `google-genai` (`gemini-3.5-flash-lite` default; `gemini-2.5-flash` returns `404 NOT_FOUND` for new keys) locally while executing `SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, read-only SQL against `SEMANTIC` / `CURATED`, thread/trace logging, and feedback inside Snowflake under the caller's role.
+   - Runs `google-genai` (`gemini-3.5-flash-lite` default; `gemini-2.5-flash` returns `404 NOT_FOUND` for new keys) with automatic **Groq fallback** (`GROQ_API_KEY` + `GROQ_MODEL`, cascading `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` on `429`/`404`, reusing `httpx.Client` and preserving `prior_tool_results` on mid-turn fallback).
+   - Executes `SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, read-only SQL against `SEMANTIC` / `CURATED`, thread/trace logging, and feedback inside Snowflake under the caller's role (`USE SECONDARY ROLES NONE` for personas), while enforcing Rule 8 so unmatched entities do not dump data from other buildings.
 
 ---
 

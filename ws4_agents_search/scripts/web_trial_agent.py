@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
+import time
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from google import genai
 from pydantic import BaseModel, Field
 import uvicorn
@@ -111,6 +114,62 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
     finally:
         if conn is not None:
             conn.close()
+
+
+@app.post("/api/ask/stream")
+def ask_agent_stream(req: AskRequest) -> StreamingResponse:
+    """Stream real-time background progress events (NDJSON) followed by final answer."""
+    client, model, groq_key, groq_model = _get_llm_config()
+    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    started = time.perf_counter()
+
+    def push_progress(stage: str, message: str) -> None:
+        event_q.put({
+            "type": "progress",
+            "stage": stage,
+            "message": message,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        })
+
+    def worker() -> None:
+        conn = None
+        try:
+            push_progress("connecting", f"Connecting to Snowflake under {eff_role}...")
+            conn = connect_snowflake(req.role or None)
+            out = run_turn(
+                conn,
+                client,
+                model,
+                req.question.strip(),
+                req.thread_id or None,
+                groq_api_key=groq_key,
+                groq_model=groq_model,
+                on_progress=push_progress,
+            )
+            out["role"] = eff_role
+            event_q.put({"type": "result", "data": out})
+        except Exception as exc:
+            event_q.put({"type": "error", "detail": str(exc)})
+        finally:
+            if conn is not None:
+                conn.close()
+            event_q.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def ndjson_iter():
+        while True:
+            item = event_q.get()
+            if item is None:
+                break
+            yield json.dumps(item, default=str) + "\n"
+
+    return StreamingResponse(
+        ndjson_iter(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _sync_governance_feedback_logs() -> None:
@@ -669,6 +728,66 @@ _HTML_PAGE = """<!DOCTYPE html>
       color: var(--muted);
       font-weight: 600;
     }
+    /* Live Background Activity Indicator */
+    .progress-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #e0f2fe;
+    }
+    .progress-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: pulseGlow 1.3s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes pulseGlow {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+    .progress-timer {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-left: 2px;
+      border-left: 2px solid var(--border);
+      margin-left: 4px;
+    }
+    .progress-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .progress-step.active { color: #bae6fd; font-weight: 500; }
+    .progress-step.done { color: #86efac; }
+    .progress-step.warn { color: #fcd34d; }
+    .step-icon { width: 14px; text-align: center; flex-shrink: 0; }
     .msg-body { word-break: break-word; }
     .msg-body > *:first-child { margin-top: 0; }
     .msg-body > *:last-child { margin-bottom: 0; }
@@ -758,6 +877,98 @@ _HTML_PAGE = """<!DOCTYPE html>
     .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.3); }
     .badge.err { color: var(--err); background: var(--err-soft); border-color: rgba(239, 68, 68, 0.3); }
     .badge.sem { color: #7dd3fc; background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); font-weight: 600; }
+
+    /* Interactive [1] Citations with Hover Popover */
+    .cite-pill {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 5px;
+      margin: 0 2px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.5;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 5px;
+      cursor: help;
+      vertical-align: baseline;
+    }
+    .cite-pill:hover, .cite-pill:focus {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .cite-popover {
+      display: none;
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 8px);
+      z-index: 60;
+      width: 380px;
+      max-width: 82vw;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0b1220;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.45;
+      text-align: left;
+      white-space: normal;
+      pointer-events: auto;
+    }
+    .cite-pill:hover .cite-popover,
+    .cite-pill:focus .cite-popover {
+      display: block;
+    }
+    .cite-pop-title { font-weight: 700; color: #e0f2fe; margin-bottom: 3px; }
+    .cite-pop-desc { color: #cbd5e1; margin-bottom: 6px; font-size: 11.5px; }
+    .cite-pop-obj {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.1);
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin-bottom: 6px;
+    }
+    .cite-pop-truth {
+      margin: 0;
+      padding: 7px 8px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #e2e8f0;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Sources strip */
+    .sources-strip {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(148, 163, 184, 0.25);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 11.5px;
+    }
+    .strip-label {
+      color: var(--muted);
+      font-weight: 600;
+      margin-right: 4px;
+    }
     .fb-row { display: flex; gap: 6px; align-items: center; }
     .fb-btn { padding: 3px 9px; font-size: 11.5px; }
 
@@ -1053,15 +1264,39 @@ _HTML_PAGE = """<!DOCTYPE html>
         .replace(/'/g, "&#39;");
     }
 
-    function formatInline(str) {
+    function buildCitationHtml(cid, citeMap, labelText) {
+      const c = citeMap[String(cid)];
+      if (!c) return `[${cid}]`;
+      const label = labelText || `[${cid}]`;
+      return (
+        `<span class="cite-pill" tabindex="0">${escapeHtml(label)}` +
+        `<span class="cite-popover">` +
+        `<div class="cite-pop-title">[${cid}] ${escapeHtml(c.title || "Source")}</div>` +
+        `<div class="cite-pop-desc">${escapeHtml(c.description || "")}</div>` +
+        `<div class="cite-pop-obj">${escapeHtml(c.source_object || "")}</div>` +
+        `<pre class="cite-pop-truth">${escapeHtml(c.source_truth || "")}</pre>` +
+        `</span></span>`
+      );
+    }
+
+    function formatInline(str, citeMap = null) {
       let s = escapeHtml(str);
       s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
       s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
       s = s.replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
+      if (citeMap) {
+        s = s.replace(/\\[(\\d+)\\]/g, (m, num) => buildCitationHtml(num, citeMap));
+      }
       return s;
     }
 
-    function renderMarkdown(mdText) {
+    function renderMarkdown(mdText, citations = null) {
+      const citeMap = {};
+      if (Array.isArray(citations)) {
+        citations.forEach((c) => {
+          if (c && c.id != null) citeMap[String(c.id)] = c;
+        });
+      }
       const text = String(mdText || "").replace(/\\r\\n/g, "\\n");
       const lines = text.split("\\n");
       const out = [];
@@ -1088,7 +1323,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           /^\\s*\\|?(\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$/.test(lines[i + 1])
         ) {
           const splitRow = (r) =>
-            r.trim().replace(/^\\|/, "").replace(/\\|$/, "").split("|").map((c) => formatInline(c.trim()));
+            r.trim().replace(/^\\|/, "").replace(/\\|$/, "").split("|").map((c) => formatInline(c.trim(), citeMap));
           const headers = splitRow(line);
           i += 2;
           const rows = [];
@@ -1118,7 +1353,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         const hMatch = line.match(/^(#{1,4})\\s+(.*)$/);
         if (hMatch) {
           const lvl = hMatch[1].length;
-          out.push(`<h${lvl}>${formatInline(hMatch[2])}</h${lvl}>`);
+          out.push(`<h${lvl}>${formatInline(hMatch[2], citeMap)}</h${lvl}>`);
           i++;
           continue;
         }
@@ -1126,7 +1361,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^>\\s?/.test(line)) {
           const bq = [];
           while (i < lines.length && /^>\\s?/.test(lines[i])) {
-            bq.push(formatInline(lines[i].replace(/^>\\s?/, "")));
+            bq.push(formatInline(lines[i].replace(/^>\\s?/, ""), citeMap));
             i++;
           }
           out.push(`<blockquote>${bq.join("<br>")}</blockquote>`);
@@ -1136,7 +1371,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^\\s*[-*•]\\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\\s*[-*•]\\s+/.test(lines[i])) {
-            items.push(`<li>${formatInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""))}</li>`);
+            items.push(`<li>${formatInline(lines[i].replace(/^\\s*[-*•]\\s+/, ""), citeMap)}</li>`);
             i++;
           }
           out.push(`<ul>${items.join("")}</ul>`);
@@ -1146,7 +1381,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         if (/^\\s*\\d+\\.\\s+/.test(line)) {
           const items = [];
           while (i < lines.length && /^\\s*\\d+\\.\\s+/.test(lines[i])) {
-            items.push(`<li>${formatInline(lines[i].replace(/^\\s*\\d+\\.\\s+/, ""))}</li>`);
+            items.push(`<li>${formatInline(lines[i].replace(/^\\s*\\d+\\.\\s+/, ""), citeMap)}</li>`);
             i++;
           }
           out.push(`<ol>${items.join("")}</ol>`);
@@ -1171,7 +1406,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           ) {
             break;
           }
-          para.push(formatInline(lines[i]));
+          para.push(formatInline(lines[i], citeMap));
           i++;
         }
         if (para.length) {
@@ -1222,9 +1457,27 @@ _HTML_PAGE = """<!DOCTYPE html>
       if (role === "user") {
         body.textContent = text;
       } else {
-        body.innerHTML = renderMarkdown(text);
+        const citations = metaObj && Array.isArray(metaObj.citations) ? metaObj.citations : [];
+        body.innerHTML = renderMarkdown(text, citations);
       }
       wrap.appendChild(body);
+
+      if (metaObj && Array.isArray(metaObj.citations) && metaObj.citations.length) {
+        const citeMap = {};
+        metaObj.citations.forEach((c) => { if (c && c.id != null) citeMap[String(c.id)] = c; });
+        const sourcesStrip = document.createElement("div");
+        sourcesStrip.className = "sources-strip";
+        const lbl = document.createElement("span");
+        lbl.className = "strip-label";
+        lbl.textContent = "Citations (hover to inspect):";
+        sourcesStrip.appendChild(lbl);
+        metaObj.citations.forEach((c) => {
+          const holder = document.createElement("span");
+          holder.innerHTML = buildCitationHtml(c.id, citeMap, `[${c.id}] ${c.title || "Source"}`);
+          sourcesStrip.appendChild(holder.firstChild);
+        });
+        wrap.appendChild(sourcesStrip);
+      }
 
       if (metaObj) {
         const meta = document.createElement("div");
@@ -1633,15 +1886,75 @@ _HTML_PAGE = """<!DOCTYPE html>
       } catch (_) {}
     }
 
+    function createThinkingBubble(roleName) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg assistant";
+
+      const header = document.createElement("div");
+      header.className = "msg-header";
+      header.innerHTML = `<div class="msg-sender">Assistant</div><span class="role-chip">${escapeHtml(roleName)}</span>`;
+      wrap.appendChild(header);
+
+      const box = document.createElement("div");
+      box.className = "progress-box";
+      box.innerHTML = `
+        <div class="progress-head">
+          <div class="progress-title">
+            <span class="pulse-dot"></span>
+            <span class="progress-current">Starting request...</span>
+          </div>
+          <span class="progress-timer">0.0s</span>
+        </div>
+        <div class="progress-steps"></div>
+      `;
+      wrap.appendChild(box);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+
+      const currentEl = box.querySelector(".progress-current");
+      const timerEl = box.querySelector(".progress-timer");
+      const stepsEl = box.querySelector(".progress-steps");
+      const t0 = performance.now();
+      const timerId = setInterval(() => {
+        timerEl.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }, 100);
+
+      let activeStepEl = null;
+      return {
+        update(stage, message) {
+          currentEl.textContent = message;
+          if (activeStepEl) {
+            activeStepEl.classList.remove("active");
+            if (!activeStepEl.classList.contains("warn")) {
+              activeStepEl.classList.add("done");
+            }
+            const icon = activeStepEl.querySelector(".step-icon");
+            if (icon && icon.textContent === "●") icon.textContent = "✓";
+          }
+          const row = document.createElement("div");
+          const isWarn = stage === "llm_fallback" || stage === "llm_wait";
+          row.className = `progress-step ${isWarn ? "warn" : "active"}`;
+          row.innerHTML = `<span class="step-icon">${isWarn ? "!" : "●"}</span><span>${escapeHtml(message)}</span>`;
+          stepsEl.appendChild(row);
+          activeStepEl = row;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        },
+        cleanup() {
+          clearInterval(timerId);
+          wrap.remove();
+        }
+      };
+    }
+
     async function sendQuestion(question) {
       if (!question.trim() || sendBtn.disabled) return;
       appendMessage("user", question);
       inputEl.value = "";
       sendBtn.disabled = true;
-      const thinking = appendMessage("assistant", "*Querying Snowflake under `" + roleSelect.value + "`...*");
+      const thinking = createThinkingBubble(roleSelect.value);
 
       try {
-        const res = await fetch("/api/ask", {
+        const res = await fetch("/api/ask/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1650,19 +1963,65 @@ _HTML_PAGE = """<!DOCTYPE html>
             role: roleSelect.value
           })
         });
-        const data = await res.json();
-        thinking.remove();
-        if (!res.ok) {
-          appendMessage("assistant", `**Error:** ${data.detail || res.statusText}`, { answer_status: "ERROR", role: roleSelect.value });
+
+        if (!res.ok || !res.body) {
+          let detail = res.statusText;
+          try {
+            const errJson = await res.json();
+            detail = errJson.detail || detail;
+          } catch (_) {}
+          thinking.cleanup();
+          appendMessage("assistant", `**Error:** ${detail}`, { answer_status: "ERROR", role: roleSelect.value });
           return;
         }
-        setThread(data.thread_id);
-        appendMessage("assistant", data.answer || "(empty response)", data);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalPayload = null;
+        let streamErr = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed);
+            if (evt.type === "progress") {
+              thinking.update(evt.stage, evt.message);
+            } else if (evt.type === "result") {
+              finalPayload = evt.data;
+            } else if (evt.type === "error") {
+              streamErr = evt.detail || "Unknown error";
+            }
+          }
+        }
+        if (buffer.trim()) {
+          const evt = JSON.parse(buffer.trim());
+          if (evt.type === "result") finalPayload = evt.data;
+          else if (evt.type === "error") streamErr = evt.detail || "Unknown error";
+        }
+
+        thinking.cleanup();
+        if (streamErr) {
+          appendMessage("assistant", `**Error:** ${streamErr}`, { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        if (!finalPayload) {
+          appendMessage("assistant", "**Error:** Empty stream response from server.", { answer_status: "ERROR", role: roleSelect.value });
+          return;
+        }
+        setThread(finalPayload.thread_id);
+        appendMessage("assistant", finalPayload.answer || "(empty response)", finalPayload);
         if (AUDIT_ALLOWED.has(roleSelect.value)) {
           loadTraces();
         }
       } catch (err) {
-        thinking.remove();
+        thinking.cleanup();
         appendMessage("assistant", `**Request failed:** ${err.message}`, { answer_status: "ERROR", role: roleSelect.value });
       } finally {
         sendBtn.disabled = false;
@@ -1753,8 +2112,11 @@ _HTML_PAGE = """<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    """Serve the WS4 chat web interface."""
-    return HTMLResponse(_HTML_PAGE)
+    """Serve the WS4 chat web interface without browser caching."""
+    return HTMLResponse(
+        _HTML_PAGE,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 if __name__ == "__main__":

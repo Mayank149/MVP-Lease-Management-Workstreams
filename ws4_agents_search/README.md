@@ -59,8 +59,8 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 - [`docs/AGENT_TOOLS_AND_CONTRACTS.md`](docs/AGENT_TOOLS_AND_CONTRACTS.md) — Tool specifications, execution rights, and WS2/WS5 integration contracts
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Snowflake troubleshooting & action guide
 - [`scripts/deploy_ws4.ps1`](scripts/deploy_ws4.ps1) & [`scripts/verify_ws4.ps1`](scripts/verify_ws4.ps1) — Dry-run & CLI runners
-- [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local CLI agent bridge (Gemini primary + Groq fallback) executing governed Snowflake tools and logging to `AI.AGENT_INTERACTION_TRACES` and `GOVERNANCE.ANSWER_LOG`
-- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) & [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local web chat UI (`http://127.0.0.1:8000`) & CLI bridge for non-billable Snowflake trials (runs Gemini `gemini-3.5-flash-lite` tool-calling locally while executing all Snowflake tools, governed SQL, threads, traces, and feedback inside `WORKPLACE_DEV.AI`)
+- [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local CLI agent bridge (Gemini primary + automatic Groq fallback with `429`/`404` model cascade, mid-turn tool-result preservation, and Rule 8 missing-entity guard) executing governed Snowflake tools under `CURRENT_ROLE()` and logging to `AI.AGENT_INTERACTION_TRACES` and `GOVERNANCE.ANSWER_LOG`
+- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — Local FastAPI web chat UI (`http://127.0.0.1:8000`) with per-role Snowflake credential routing (`USE SECONDARY ROLES NONE` for personas), Gemini → Groq fallback badges, Audit Log & Feedback drawers, and WS5 Model Accuracy Scorecard (`ROLE_WS1_PLATFORM_ADMIN` / `ROLE_WS5_GOVERNANCE`)
 
 ### Non-Billable Trial Web Chat UI (Optional Local Bridge)
 On unverified 30-day Snowflake trials where `EMBED_TEXT_768`, `AI_COMPLETE`, and `DATA_AGENT_RUN` (`code 399504`) are disabled:
@@ -68,6 +68,7 @@ On unverified 30-day Snowflake trials where `EMBED_TEXT_768`, `AI_COMPLETE`, and
 pip install -r .\ws4_agents_search\scripts\requirements_local_agent.txt
 copy .\ws4_agents_search\.env.example .\ws4_agents_search\.env
 # Fill in SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PASSWORD, GEMINI_API_KEY
+# Optional fallback & per-role switching: GROQ_API_KEY, GROQ_MODEL, SNOWFLAKE_USER_<ROLE>
 python .\ws4_agents_search\scripts\web_trial_agent.py
 ```
 Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\local_trial_agent.py` for CLI mode).
