@@ -272,7 +272,7 @@ class SnowflakeAgentToolbox:
 
 _GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 _DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-_GROQ_FALLBACK_MODELS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+_GROQ_FALLBACK_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
 
 _TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -476,22 +476,51 @@ def _run_gemini_loop(
     return answer_text
 
 
+def _truncate_tool_payload(result: Any, limit: int = 4000) -> str:
+    serialized = json.dumps(result, default=str)
+    if len(serialized) > limit:
+        return serialized[:limit] + "...(truncated)"
+    return serialized
+
+
 def _post_groq_chat(
     api_key: str,
     payload: dict[str, Any],
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
+    primary = payload.get("model", _DEFAULT_GROQ_MODEL)
+    candidates = [primary] + [m for m in _GROQ_FALLBACK_MODELS if m != primary]
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    if http_client is not None:
-        resp = http_client.post(_GROQ_CHAT_URL, headers=headers, json=payload)
-    else:
-        resp = httpx.post(_GROQ_CHAT_URL, headers=headers, json=payload, timeout=60.0)
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Groq API error {resp.status_code}: {resp.text[:300]}")
-    return resp.json()
+    last_err = ""
+
+    for attempt_model in candidates:
+        req_payload = dict(payload)
+        req_payload["model"] = attempt_model
+        for retry in range(2):
+            if http_client is not None:
+                resp = http_client.post(_GROQ_CHAT_URL, headers=headers, json=req_payload)
+            else:
+                resp = httpx.post(_GROQ_CHAT_URL, headers=headers, json=req_payload, timeout=60.0)
+            if resp.status_code < 400:
+                data = resp.json()
+                data["_used_model"] = attempt_model
+                return data
+            last_err = f"Groq API error {resp.status_code}: {resp.text[:300]}"
+            if resp.status_code == 429:
+                if retry == 0 and attempt_model == candidates[-1]:
+                    m = re.search(r"try again in ([0-9.]+)s", resp.text)
+                    wait_s = min(float(m.group(1)) + 0.5, 16.0) if m else 5.0
+                    time.sleep(wait_s)
+                    continue
+                break
+            if resp.status_code == 404:
+                break
+            raise RuntimeError(last_err)
+
+    raise RuntimeError(last_err)
 
 
 def _run_groq_loop(
@@ -501,12 +530,13 @@ def _run_groq_loop(
     question: str,
     toolbox: SnowflakeAgentToolbox,
     prior_tool_results: list[dict[str, Any]] | None = None,
-) -> str:
+) -> tuple[str, str]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
-    for turn in history if isinstance(history, list) else []:
+    recent_history = (history[-3:] if isinstance(history, list) else [])
+    for turn in recent_history:
         messages.append({"role": "user", "content": turn["question"]})
         if turn.get("answer"):
-            messages.append({"role": "assistant", "content": turn["answer"]})
+            messages.append({"role": "assistant", "content": str(turn["answer"])[:1200]})
     messages.append({"role": "user", "content": question})
 
     # Seed any Snowflake tool outputs already gathered before fallback so we do not re-run identical queries
@@ -528,18 +558,19 @@ def _run_groq_loop(
                 {
                     "role": "tool",
                     "tool_call_id": f"prior_call_{idx}",
-                    "content": json.dumps(item.get("result"), default=str),
+                    "content": _truncate_tool_payload(item.get("result")),
                 }
             )
 
     groq_tools = _build_groq_tools()
     answer_text = ""
+    used_model = groq_model
     with httpx.Client(timeout=60.0) as http_client:
         for _ in range(8):
             data = _post_groq_chat(
                 groq_api_key,
                 {
-                    "model": groq_model,
+                    "model": used_model,
                     "messages": messages,
                     "tools": groq_tools,
                     "tool_choice": "auto",
@@ -547,6 +578,7 @@ def _run_groq_loop(
                 },
                 http_client=http_client,
             )
+            used_model = data.get("_used_model", used_model)
             msg = data["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
@@ -573,7 +605,7 @@ def _run_groq_loop(
                     {
                         "role": "tool",
                         "tool_call_id": tc.get("id", ""),
-                        "content": json.dumps(result, default=str),
+                        "content": _truncate_tool_payload(result),
                     }
                 )
 
@@ -587,45 +619,15 @@ def _run_groq_loop(
             final_data = _post_groq_chat(
                 groq_api_key,
                 {
-                    "model": groq_model,
+                    "model": used_model,
                     "messages": messages,
                     "temperature": 0.1,
                 },
                 http_client=http_client,
             )
+            used_model = final_data.get("_used_model", used_model)
             answer_text = (final_data["choices"][0]["message"].get("content") or "")
-    return answer_text
-
-
-def _run_groq_with_cascade(
-    groq_api_key: str,
-    primary_model: str,
-    history: Any,
-    question: str,
-    toolbox: SnowflakeAgentToolbox,
-    prior_tool_results: list[dict[str, Any]] | None = None,
-) -> tuple[str, str]:
-    """Run Groq tool loop, cascading to higher-TPM models if primary hits 429 rate limits."""
-    candidates = list(dict.fromkeys([primary_model, *_GROQ_FALLBACK_MODELS]))
-    last_exc: Exception | None = None
-    for candidate_model in candidates:
-        try:
-            text = _run_groq_loop(
-                groq_api_key,
-                candidate_model,
-                history,
-                question,
-                toolbox,
-                prior_tool_results=prior_tool_results,
-            )
-            if text.strip():
-                return text, candidate_model
-        except Exception as exc:
-            last_exc = exc
-            err_str = str(exc)
-            if "429" not in err_str and "404" not in err_str and "model_not_found" not in err_str:
-                raise RuntimeError(f"Groq ({candidate_model}) failed: {exc}") from exc
-    raise RuntimeError(f"All Groq fallback models hit rate limits ({last_exc}).") from last_exc
+    return answer_text, used_model
 
 
 def run_turn(
@@ -676,7 +678,7 @@ def run_turn(
             fallback_reason = str(gemini_exc)
             llm_provider = "groq"
             try:
-                answer_text, llm_model = _run_groq_with_cascade(
+                answer_text, llm_model = _run_groq_loop(
                     eff_groq_key,
                     eff_groq_model,
                     history,
@@ -690,7 +692,7 @@ def run_turn(
                 ) from groq_exc
     elif eff_groq_key:
         llm_provider = "groq"
-        answer_text, llm_model = _run_groq_with_cascade(
+        answer_text, llm_model = _run_groq_loop(
             eff_groq_key,
             eff_groq_model,
             history,
