@@ -2,7 +2,7 @@
 
 Provides a clean browser-based chat interface over local_trial_agent.py using
 FastAPI, with per-role Snowflake credential routing, explicit Semantic View
-attribution, quick demo test cases, New Chat reset, and a restricted WS5 Audit
+attribution, typing-bar prompt suggestions, per-query token usage badge, New Chat reset, and a restricted WS5 Audit
 Log drawer + centered detail modal (accessible only to GUNA / ROLE_WS1_PLATFORM_ADMIN
 and MAYANK / ROLE_WS5_GOVERNANCE).
 

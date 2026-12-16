@@ -60,4 +60,4 @@ Implements **WS5: Governance and Evaluation** of the Snowflake Context Layer MVP
 ## Documentation
 - [`docs/GOVERNANCE_AND_EVALUATION_CONTRACT.md`](docs/GOVERNANCE_AND_EVALUATION_CONTRACT.md) — Integration contract, role-permission matrix, and pending Snowflake dependencies
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Snowflake Enterprise Edition, Dynamic Table policy, and identity troubleshooting guide
-- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — FastAPI Web Chat UI (`http://127.0.0.1:8000`) with all 8 role logins, Markdown rendering, quick demo cases, New Chat, and restricted Audit Log & Feedback drawers/modals (`GUNA` & `MAYANK` only)
+- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — FastAPI Web Chat UI (`http://127.0.0.1:8000`) with all 8 role logins, Markdown rendering, typing-bar prompt suggestions, per-query token usage badge, New Chat, and restricted Audit Log & Feedback drawers/modals (`GUNA` & `MAYANK` only)

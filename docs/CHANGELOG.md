@@ -81,3 +81,9 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Added hand-written SQL vs. Semantic View parity script (`08_manual_sql_vs_semantic_views.sql` with `38.2%` / `44.5%` worked math and `VQ-01`–`VQ-10`), expanded `90_test_and_verify_ws2.sql` with edge-case tests (`TEST_6`–`TEST_14B`), and documented SQL vs. OSI YAML change workflows (`docs/SQL_SEMANTIC_VIEW_VS_OSI_YAML.md`).
 7. **Clean `[1]` Hover Citations in Web UI (`local_trial_agent.py`, `web_trial_agent.py`)**
    - Added sequential tool-grounded `citations` (`[1]`, `[2]`, ...) in `SnowflakeAgentToolbox` with interactive hover/focus popovers in `web_trial_agent.py` displaying title, description, source object, and ground-truth clause/SQL/freshness evidence.
+8. **Per-Query Token Usage Tracking & Gemini 429 Retry (`local_trial_agent.py`, `web_trial_agent.py`)**
+   - Added `_empty_token_usage`, `_add_token_usage`, `_extract_gemini_usage`, and `_extract_groq_usage` to capture exact prompt/completion/total token counts from Gemini `usage_metadata` and Groq `usage` (with `len(chars) // 4` estimation fallback flagged via `is_estimated`).
+   - Added `_call_gemini_with_retry` for automatic backoff on Gemini `429` / `RESOURCE_EXHAUSTED` responses.
+   - Exposed `estimated_tokens` and `token_usage` in `run_turn()` and rendered a `Tokens:` badge with hover breakdown (`Prompt | Completion | Total`) in the Web UI.
+9. **Typing-Bar Prompt Suggestions (`web_trial_agent.py`)**
+   - Removed the fixed top `Quick Demo Cases (Click to Run Under Active Role)` bar and replaced it with a filterable **Suggested Prompts** dropdown (`#promptSuggestions`) that opens above the typing bar on click/focus, fills the input when selected, and closes on `Escape`, outside click, or submit.
