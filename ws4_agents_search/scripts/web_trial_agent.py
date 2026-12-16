@@ -1247,7 +1247,16 @@ _HTML_PAGE = """<!DOCTYPE html>
         }
         if (metaObj.freshness_status) {
           const fr = document.createElement("span");
-          fr.className = "badge";
+          const frUpper = String(metaObj.freshness_status).toUpperCase();
+          let frCls = "";
+          if (frUpper.includes("STALE") || frUpper.includes("EMPTY")) {
+            frCls = "err";
+          } else if (frUpper.includes("AGING")) {
+            frCls = "warn";
+          } else if (frUpper.includes("FRESH")) {
+            frCls = "ok";
+          }
+          fr.className = "badge " + frCls;
           fr.textContent = `Freshness: ${metaObj.freshness_status}`;
           badges.appendChild(fr);
         }

@@ -681,12 +681,39 @@ def run_turn(
     log_obj = json.loads(log_row[0]) if log_row and isinstance(log_row[0], str) else (log_row[0] if log_row else {})
     trace_id = log_obj.get("trace_id")
 
-    # Persist directly to WS5 GOVERNANCE.ANSWER_LOG so audit history survives across sessions
+    # Format human-readable data age (e.g., 5m old, 3h old, 2d old) from WS3 V_DATA_FRESHNESS_SUMMARY
     freshness_summary = None
     if isinstance(toolbox.last_freshness, dict):
         datasets = toolbox.last_freshness.get("datasets") or []
-        statuses = {d.get("ingestion_freshness_status") for d in datasets if isinstance(d, dict) and d.get("ingestion_freshness_status")}
-        freshness_summary = ", ".join(sorted(statuses)) if statuses else "CHECKED"
+        statuses = {
+            d.get("ingestion_freshness_status")
+            for d in datasets
+            if isinstance(d, dict) and d.get("ingestion_freshness_status")
+        }
+        ages: list[float] = []
+        for d in datasets:
+            if not isinstance(d, dict):
+                continue
+            age_raw = d.get("ingestion_age_minutes")
+            if age_raw is not None:
+                try:
+                    ages.append(max(0.0, float(age_raw)))
+                except (TypeError, ValueError):
+                    pass
+        status_label = ", ".join(sorted(statuses)) if statuses else "CHECKED"
+        if ages:
+            avg_age = sum(ages) / len(ages)
+            if avg_age < 1:
+                age_label = "<1m old"
+            elif avg_age < 60:
+                age_label = f"{int(round(avg_age))}m old"
+            elif avg_age < 1440:
+                age_label = f"{int(round(avg_age / 60))}h old"
+            else:
+                age_label = f"{int(round(avg_age / 1440))}d old"
+            freshness_summary = f"{status_label} ({age_label})"
+        else:
+            freshness_summary = status_label
 
     try:
         agent_tag = f"LOCAL_TRIAL_AGENT|{llm_provider}|{llm_model}"
