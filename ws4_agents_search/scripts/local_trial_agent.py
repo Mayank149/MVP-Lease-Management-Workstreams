@@ -178,6 +178,7 @@ class SnowflakeAgentToolbox:
         self.conn = conn
         self.tools_invoked: list[str] = []
         self.sql_query_ids: list[str] = []
+        self.executed_sql_queries: list[dict[str, Any]] = []
         self.semantic_views_used: set[str] = set()
         self.citations: list[dict[str, Any]] = []
         self.last_freshness: dict[str, Any] | None = None
@@ -231,7 +232,54 @@ class SnowflakeAgentToolbox:
             "CALL WORKPLACE_DEV.AI.SP_SEARCH_LEASE_CLAUSES(%s, %s, %s, %s, %s)",
             (search_query, lease_number_filter, building_filter, latest_only, result_limit),
         )
+        # Record the governed query executed inside SP_SEARCH_LEASE_CLAUSES for SQL lineage
+        where_parts = ["NULLIF(TRIM(c.CHUNK_TEXT), '') IS NOT NULL"]
+        if lease_number_filter:
+            esc_l = str(lease_number_filter).strip().upper().replace("'", "''")
+            where_parts.append(f"UPPER(TRIM(c.LEASE_NUMBER)) = '{esc_l}'")
+        if latest_only:
+            where_parts.append("c.IS_LATEST_VERSION = TRUE")
+        if building_filter:
+            esc_b = str(building_filter).strip().replace("'", "''")
+            where_parts.append(f"c.BUILDING_EXTRACTED ILIKE '%{esc_b}%'")
+        esc_q = str(search_query or "").strip().replace("'", "''")
+        capped = max(1, min(int(result_limit or 5), 8))
+        clause_sql = (
+            "SELECT\n"
+            "    c.CHUNK_ID,\n"
+            "    c.LEASE_NUMBER,\n"
+            "    c.DOCUMENT_VERSION,\n"
+            "    c.FILE_NAME,\n"
+            "    c.BUILDING_EXTRACTED,\n"
+            "    c.FLOOR_EXTRACTED,\n"
+            "    c.CHUNK_SECTION,\n"
+            "    c.CHUNK_TEXT,\n"
+            "    c.PARSED_AT\n"
+            "FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS AS c\n"
+            f"WHERE {' AND '.join(where_parts)}\n"
+            f"  AND WORKPLACE_DEV.AI.FN_SCORE_LEASE_CHUNK('{esc_q}', c.CHUNK_TEXT, c.CHUNK_SECTION, c.LEASE_NUMBER, c.BUILDING_EXTRACTED, c.FLOOR_EXTRACTED):score::FLOAT > 0\n"
+            "ORDER BY c.PARSED_AT DESC, c.CHUNK_INDEX ASC\n"
+            f"LIMIT {capped}"
+        )
         clause_results = res.get("results") or []
+        self.executed_sql_queries.append(
+            {
+                "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                "sql": clause_sql,
+                "row_count": len(clause_results) if isinstance(clause_results, list) else res.get("returned_chunk_count"),
+                "columns": [
+                    "CHUNK_ID",
+                    "LEASE_NUMBER",
+                    "DOCUMENT_VERSION",
+                    "FILE_NAME",
+                    "BUILDING_EXTRACTED",
+                    "FLOOR_EXTRACTED",
+                    "CHUNK_SECTION",
+                    "CHUNK_TEXT",
+                    "PARSED_AT",
+                ],
+            }
+        )
         self.nonempty_clause_hits += len(clause_results)
         for item in clause_results:
             if isinstance(item, dict):
@@ -251,7 +299,7 @@ class SnowflakeAgentToolbox:
                 item["citation_id"] = cid
         return res
 
-    def data_freshness_check(self, dataset_filter: str = "ALL") -> dict[str, Any]:
+    def data_freshness_check(self, dataset_filter: str = "ALL", record_lineage: bool = True) -> dict[str, Any]:
         """Fetch live dataset timestamps via SP_GET_DATA_FRESHNESS."""
         self.tools_invoked.append("DataFreshnessCheck")
         res = self._call_json_proc(
@@ -259,6 +307,43 @@ class SnowflakeAgentToolbox:
             (dataset_filter,),
         )
         self.last_freshness = res
+        if record_lineage:
+            norm_filter = str(dataset_filter or "ALL").strip().upper().replace("'", "''")
+            where_clause = ""
+            if norm_filter and norm_filter != "ALL":
+                where_clause = f"\nWHERE UPPER(DATASET_NAME) LIKE '%{norm_filter}%'"
+            freshness_sql = (
+                "SELECT\n"
+                "    LAYER,\n"
+                "    DATASET_NAME,\n"
+                "    ROW_COUNT,\n"
+                "    LATEST_BUSINESS_TIMESTAMP_UTC,\n"
+                "    LAST_INGESTED_AT,\n"
+                "    BUSINESS_DATA_AGE_MINUTES,\n"
+                "    INGESTION_AGE_MINUTES,\n"
+                "    INGESTION_FRESHNESS_STATUS\n"
+                "FROM WORKPLACE_DEV.CURATED.V_DATA_FRESHNESS_SUMMARY"
+                f"{where_clause}\n"
+                "ORDER BY LAYER DESC, DATASET_NAME ASC"
+            )
+            ds_list = res.get("datasets") if isinstance(res, dict) else None
+            self.executed_sql_queries.append(
+                {
+                    "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                    "sql": freshness_sql,
+                    "row_count": len(ds_list) if isinstance(ds_list, list) else None,
+                    "columns": [
+                        "LAYER",
+                        "DATASET_NAME",
+                        "ROW_COUNT",
+                        "LATEST_BUSINESS_TIMESTAMP_UTC",
+                        "LAST_INGESTED_AT",
+                        "BUSINESS_DATA_AGE_MINUTES",
+                        "INGESTION_AGE_MINUTES",
+                        "INGESTION_FRESHNESS_STATUS",
+                    ],
+                }
+            )
         if isinstance(res, dict) and res:
             cid = self._add_citation(
                 citation_type="FRESHNESS",
@@ -301,15 +386,25 @@ class SnowflakeAgentToolbox:
                 out["semantic_view_details"] = [
                     dict(zip(cols, row)) for row in cur.fetchall()
                 ]
-            cur.execute(
+            metric_sql = (
                 "SELECT METRIC_ID, METRIC_NAME, FORMULA_TEXT, GRAIN_DESCRIPTION "
                 "FROM WORKPLACE_DEV.REFERENCE.METRIC_DEFINITIONS LIMIT 20"
             )
+            cur.execute(metric_sql)
             self._record_qid(cur)
             mcols = [d[0] for d in cur.description]
+            mrows = cur.fetchall()
             out["metric_definitions"] = [
-                dict(zip(mcols, row)) for row in cur.fetchall()
+                dict(zip(mcols, row)) for row in mrows
             ]
+            self.executed_sql_queries.append(
+                {
+                    "query_id": self.sql_query_ids[-1] if self.sql_query_ids else None,
+                    "sql": metric_sql,
+                    "row_count": len(mrows),
+                    "columns": mcols,
+                }
+            )
         return out
 
     def run_governed_sql(self, sql_query: str) -> dict[str, Any]:
@@ -329,6 +424,14 @@ class SnowflakeAgentToolbox:
             cols = [d[0] for d in cur.description]
             rows = cur.fetchmany(50)
         qid = self.sql_query_ids[-1] if self.sql_query_ids else None
+        self.executed_sql_queries.append(
+            {
+                "query_id": qid,
+                "sql": safe_sql,
+                "row_count": len(rows),
+                "columns": cols,
+            }
+        )
         self.nonempty_sql_rows += len(rows)
         formatted_rows = [dict(zip(cols, [str(v) if v is not None else None for v in r])) for r in rows]
         preview = "\n".join(json.dumps(r) for r in formatted_rows[:3]) if formatted_rows else "(0 rows)"
@@ -615,6 +718,85 @@ def _compute_confidence_score(
     return score, label, reasons
 
 
+def _empty_token_usage() -> dict[str, Any]:
+    return {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "is_estimated": False,
+    }
+
+
+def _add_token_usage(
+    acc: dict[str, Any],
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+    is_estimated: bool,
+) -> None:
+    acc["prompt_tokens"] += prompt_tokens
+    acc["completion_tokens"] += completion_tokens
+    acc["total_tokens"] += total_tokens
+    if is_estimated:
+        acc["is_estimated"] = True
+
+
+def _extract_gemini_usage(resp: Any, contents: list[Any], answer_text: str = "") -> tuple[int, int, int, bool]:
+    um = getattr(resp, "usage_metadata", None)
+    if um is not None:
+        p = int(getattr(um, "prompt_token_count", 0) or 0)
+        c = int(getattr(um, "candidates_token_count", 0) or 0)
+        t = int(getattr(um, "total_token_count", 0) or 0)
+        if t > 0 or p > 0 or c > 0:
+            return p, c, (t or (p + c)), False
+    prompt_chars = sum(len(str(item)) for item in contents)
+    p_est = max(1, prompt_chars // 4)
+    c_est = max(1, len(answer_text) // 4) if answer_text else 0
+    return p_est, c_est, p_est + c_est, True
+
+
+def _extract_groq_usage(data: dict[str, Any], messages: list[dict[str, Any]], answer_text: str = "") -> tuple[int, int, int, bool]:
+    u = data.get("usage")
+    if isinstance(u, dict):
+        p = int(u.get("prompt_tokens") or 0)
+        c = int(u.get("completion_tokens") or 0)
+        t = int(u.get("total_tokens") or 0)
+        if t > 0 or p > 0 or c > 0:
+            return p, c, (t or (p + c)), False
+    prompt_chars = sum(len(str(m)) for m in messages)
+    p_est = max(1, prompt_chars // 4)
+    c_est = max(1, len(answer_text) // 4) if answer_text else 0
+    return p_est, c_est, p_est + c_est, True
+
+
+def _call_gemini_with_retry(
+    client: genai.Client,
+    *,
+    model: str,
+    contents: list[types.Content],
+    config: types.GenerateContentConfig,
+    max_retries: int = 2,
+) -> Any:
+    """Call Gemini generate_content with automatic backoff on 429 rate-limit responses."""
+    for attempt in range(max_retries + 1):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            err_str = str(exc)
+            is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+            if not is_rate_limit or attempt >= max_retries:
+                raise
+            m = re.search(r"retry in ([0-9.]+)s", err_str, re.IGNORECASE) or re.search(
+                r"retryDelay['\"]?:\s*['\"]([0-9.]+)s", err_str
+            )
+            wait_s = min(float(m.group(1)) + 1.0, 30.0) if m else (10.0 * (attempt + 1))
+            time.sleep(wait_s)
+
+
 def _run_gemini_loop(
     client: genai.Client,
     model: str,
@@ -623,7 +805,7 @@ def _run_gemini_loop(
     toolbox: SnowflakeAgentToolbox,
     gathered_tools: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
-) -> str:
+) -> tuple[str, dict[str, Any]]:
     contents: list[types.Content] = []
     for turn in history if isinstance(history, list) else []:
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn["question"])]))
@@ -632,13 +814,15 @@ def _run_gemini_loop(
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
 
     answer_text = ""
+    token_usage = _empty_token_usage()
     for step_idx in range(8):
         _emit_progress(
             on_progress,
             "llm_thinking",
             f"Gemini ({model}) is analyzing..." if step_idx == 0 else f"Gemini ({model}) is reviewing tool results (step {step_idx + 1})...",
         )
-        resp = client.models.generate_content(
+        resp = _call_gemini_with_retry(
+            client,
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
@@ -648,9 +832,13 @@ def _run_gemini_loop(
             ),
         )
         cand = resp.candidates[0]
+        fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
+        _add_token_usage(
+            token_usage,
+            *_extract_gemini_usage(resp, contents, "" if fn_calls else (resp.text or "")),
+        )
         contents.append(cand.content)
 
-        fn_calls = [p.function_call for p in cand.content.parts if p.function_call]
         if not fn_calls:
             answer_text = resp.text or ""
             break
@@ -677,7 +865,8 @@ def _run_gemini_loop(
                 parts=[types.Part.from_text(text="Using only the tool outputs already gathered above, provide a clear, well-structured final answer.")],
             )
         )
-        final_resp = client.models.generate_content(
+        final_resp = _call_gemini_with_retry(
+            client,
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
@@ -686,7 +875,8 @@ def _run_gemini_loop(
             ),
         )
         answer_text = final_resp.text or ""
-    return answer_text
+        _add_token_usage(token_usage, *_extract_gemini_usage(final_resp, contents, answer_text))
+    return answer_text, token_usage
 
 
 def _truncate_tool_payload(result: Any, limit: int = 4000) -> str:
@@ -748,7 +938,7 @@ def _run_groq_loop(
     toolbox: SnowflakeAgentToolbox,
     prior_tool_results: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
     recent_history = (history[-3:] if isinstance(history, list) else [])
     for turn in recent_history:
@@ -783,6 +973,7 @@ def _run_groq_loop(
     groq_tools = _build_groq_tools()
     answer_text = ""
     used_model = groq_model
+    token_usage = _empty_token_usage()
     with httpx.Client(timeout=60.0) as http_client:
         for step_idx in range(8):
             _emit_progress(
@@ -805,6 +996,10 @@ def _run_groq_loop(
             used_model = data.get("_used_model", used_model)
             msg = data["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
+            _add_token_usage(
+                token_usage,
+                *_extract_groq_usage(data, messages, "" if tool_calls else (msg.get("content") or "")),
+            )
             if not tool_calls:
                 answer_text = msg.get("content") or ""
                 break
@@ -853,7 +1048,8 @@ def _run_groq_loop(
             )
             used_model = final_data.get("_used_model", used_model)
             answer_text = (final_data["choices"][0]["message"].get("content") or "")
-    return answer_text, used_model
+            _add_token_usage(token_usage, *_extract_groq_usage(final_data, messages, answer_text))
+    return answer_text, used_model, token_usage
 
 
 def run_turn(
@@ -894,11 +1090,12 @@ def run_turn(
     llm_model = model
     fallback_used = False
     fallback_reason: str | None = None
+    token_usage = _empty_token_usage()
 
     if client is not None:
         gathered_tools: list[dict[str, Any]] = []
         try:
-            answer_text = _run_gemini_loop(
+            answer_text, token_usage = _run_gemini_loop(
                 client,
                 model,
                 history,
@@ -921,7 +1118,7 @@ def run_turn(
                 f"Gemini unavailable — falling back to Groq ({eff_groq_model})...",
             )
             try:
-                answer_text, llm_model = _run_groq_loop(
+                answer_text, llm_model, token_usage = _run_groq_loop(
                     eff_groq_key,
                     eff_groq_model,
                     history,
@@ -936,7 +1133,7 @@ def run_turn(
                 ) from groq_exc
     elif eff_groq_key:
         llm_provider = "groq"
-        answer_text, llm_model = _run_groq_loop(
+        answer_text, llm_model, token_usage = _run_groq_loop(
             eff_groq_key,
             eff_groq_model,
             history,
@@ -950,7 +1147,7 @@ def run_turn(
     llm_called_tools = len(toolbox.tools_invoked) > 0
     if toolbox.last_freshness is None:
         _emit_progress(on_progress, "tool_call", "Verifying latest dataset freshness in Snowflake...")
-        toolbox.data_freshness_check("ALL")
+        toolbox.data_freshness_check("ALL", record_lineage=False)
 
     _emit_progress(on_progress, "logging", "Recording trace & WS5 governance audit log in Snowflake...")
 
@@ -1071,7 +1268,10 @@ def run_turn(
         "confidence_label": confidence_label,
         "confidence_reasons": confidence_reasons,
         "sql_query_ids": toolbox.sql_query_ids,
+        "sql_queries": toolbox.executed_sql_queries,
         "latency_ms": elapsed_ms,
+        "estimated_tokens": token_usage["total_tokens"],
+        "token_usage": token_usage,
         "answer": answer_text,
     }
 
