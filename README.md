@@ -43,7 +43,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## Interface Screenshots
 
-### Role Selector, Semantic Layer Header & Quick Demo Cases
+### Role Selector, Semantic Layer Header & Suggested Prompts
 ![Northstar Workplace and Lease Context Assistant Home](docs/images/ui_home_role_selector.png)
 
 ### Structured Lease Clause Response, Data Freshness & Governance Controls

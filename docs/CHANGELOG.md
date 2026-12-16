@@ -75,3 +75,9 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Reused a single `httpx.Client` across Groq tool-calling rounds and preserved `prior_tool_results` on mid-turn Gemini → Groq fallback so already-executed Snowflake queries are not repeated.
 5. **Human-Readable Data Age in Freshness Badge (`local_trial_agent.py`, `web_trial_agent.py`)**
    - Updated the Freshness badge and `GOVERNANCE.ANSWER_LOG.FRESHNESS_STATUS` to show human-readable ingestion age in brackets (e.g., `STALE_INGESTION (2d old)`, `AGING_INGESTION (4h old)`, `FRESH_INGESTION (5m old)`), color-coded by status.
+6. **Per-Query Token Usage Tracking & Gemini 429 Retry (`local_trial_agent.py`, `web_trial_agent.py`)**
+   - Added `_empty_token_usage`, `_add_token_usage`, `_extract_gemini_usage`, and `_extract_groq_usage` to capture exact prompt/completion/total token counts from Gemini `usage_metadata` and Groq `usage` (with `len(chars) // 4` estimation fallback flagged via `is_estimated`).
+   - Added `_call_gemini_with_retry` for automatic backoff on Gemini `429` / `RESOURCE_EXHAUSTED` responses.
+   - Exposed `estimated_tokens` and `token_usage` in `run_turn()` and rendered a `Tokens:` badge with hover breakdown (`Prompt | Completion | Total`) in the Web UI.
+7. **Typing-Bar Prompt Suggestions (`web_trial_agent.py`)**
+   - Removed the fixed top `Quick Demo Cases (Click to Run Under Active Role)` bar and replaced it with a filterable **Suggested Prompts** dropdown (`#promptSuggestions`) that opens above the typing bar on click/focus, fills the input when selected, and closes on `Escape`, outside click, or submit.
