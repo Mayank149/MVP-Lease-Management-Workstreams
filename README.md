@@ -2,12 +2,12 @@
 
 ## 30-Second Executive Summary
 
-This repository implements an end-to-end **Snowflake Context Layer MVP** for workplace utilisation and commercial lease intelligence inside a single shared Snowflake database (`WORKPLACE_DEV`). Five connected workstreams deliver the full stack — from cost-controlled platform provisioning (`WS1`) and real-time ingestion/document parsing (`WS3`), through canonical reference models and Cortex Analyst semantic views (`WS2`), to a caller-governed Cortex Agent with Cortex Search (`WS4`), all protected by Row Access Policies, Dynamic Data Masking, audit logging, and a 24-case evaluation suite (`WS5`).
+This repository implements an end-to-end **Snowflake Context Layer MVP** for workplace utilisation and commercial lease intelligence inside a single shared Snowflake database (`WORKPLACE_DEV`). Five connected workstreams deliver the full stack — from cost-controlled platform provisioning (`WS1`) and real-time ingestion/document parsing (`WS3`), through canonical reference models and Cortex Analyst semantic views (`WS2`), to a caller-governed assistant with Cortex Search (`WS4`), all protected by Row Access Policies, Dynamic Data Masking, persistent audit/feedback logging, and a 24-case evaluation suite (`WS5`).
 
 **Key Capabilities Demonstrated:**
 - Natural-language analytical queries backed by governed SQL (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`).
-- Identity-aware access control across three personas (`Leadership APAC`, `Legal`, `Finance`) enforced identically on SQL and Cortex Search.
-- Live data freshness exposure, multi-turn conversation threads, `query_id` traceability, and repeatable security/accuracy evaluation.
+- Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) enforced identically on SQL and Cortex Search.
+- Live data freshness exposure, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers (restricted to `GUNA` and `MAYANK`), and repeatable security/accuracy evaluation.
 
 > **Key Documentation:** [Integration Plan PDF](snowflake_context_layer_mvp_integration_plan.pdf) | [Handoff Contract](docs/HANDOFF_CONTRACT.md) | [Next Stage Plan](docs/NEXT_STAGE_PLAN.md) | [Change & Fix History](docs/CHANGELOG.md)
 
@@ -20,8 +20,34 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 | **WS1** | Guna | Platform and Access | `WORKPLACE_DEV`, Warehouses, Roles, `SNOWFLAKE_INTELLIGENCE` | Deployed & Verified | [sql/](sql/) & [scripts/](scripts/) |
 | **WS2** | Ishita | Semantics and Reference | `REFERENCE.*`, `SEMANTIC.*` (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) | Deployed & Verified | [ws2_semantics/](ws2_semantics/README.md) |
 | **WS3** | Pawani | Data and Freshness | `RAW.*`, `CURATED.*`, `AI_PARSE_DOCUMENT`, DMFs | Deployed & Verified | [ws3_data_freshness/](ws3_data_freshness/README.md) |
-| **WS4** | Surya | Agents and Search | `AI.*`, Cortex Search, Custom Tools, Cortex Agent, Traces | Ready for Deployment | [ws4_agents_search/](ws4_agents_search/README.md) |
-| **WS5** | Mayank Bansal | Governance and Evaluation | `GOVERNANCE.*`, RAPs, Masking, Tags, Audit Log, 24 Eval Cases | Core Deployed (20/20 Eval Passed); Final Sync Pending WS4 | [ws5_governance_evaluation/](ws5_governance_evaluation/README.md) |
+| **WS4** | Surya | Agents and Search | `AI.*`, Cortex Search, Custom Tools, Local/Web Assistant (`web_trial_agent.py`) | Deployed & Live (Web UI + Gemini/Groq) | [ws4_agents_search/](ws4_agents_search/README.md) |
+| **WS5** | Mayank Bansal | Governance and Evaluation | `GOVERNANCE.*`, RAPs, Masking, Tags, Audit/Feedback Logs, 30 Eval Cases | Deployed (20/20 Baseline, 28/30 Full Edge-Case Benchmark) | [ws5_governance_evaluation/](ws5_governance_evaluation/README.md) |
+
+---
+
+## Quick Start: Run the Local Web Assistant
+
+1. **Install Python dependencies:**
+   ```powershell
+   pip install -r .\requirements.txt
+   ```
+2. **Configure `ws4_agents_search/.env`:**
+   Set `SNOWFLAKE_ACCOUNT`, default/per-role Snowflake credentials (`WS1`–`WS5`, `LEADERSHIP_APAC`, `LEGAL`, `FINANCE`), `GEMINI_API_KEY`, and optional `GROQ_API_KEY`.
+3. **Start the FastAPI Web UI:**
+   ```powershell
+   python .\ws4_agents_search\scripts\web_trial_agent.py
+   ```
+4. **Open in browser:** `http://127.0.0.1:8000`
+
+---
+
+## Interface Screenshots
+
+### Role Selector, Semantic Layer Header & Quick Demo Cases
+![Northstar Workplace and Lease Context Assistant Home](docs/images/ui_home_role_selector.png)
+
+### Structured Lease Clause Response, Data Freshness & Governance Controls
+![Lease Clause and Data Freshness Response](docs/images/ui_lease_clause_response.png)
 
 ---
 
@@ -69,9 +95,9 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## WS4: Agents and Search (Surya)
 
-**30-Second Summary:** Builds the `WORKPLACE_CONTEXT_AGENT` in `WORKPLACE_DEV.AI` and registers it in `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT`. Combines Cortex Analyst tools (dynamically attached from WS2 Semantic Views), a caller-governed Cortex Search wrapper (`SP_SEARCH_LEASE_CLAUSES` over `LEASE_CHUNKS_SEARCH`), live freshness (`SP_GET_DATA_FRESHNESS`), capability refusal (`SP_LIST_SUPPORTED_CAPABILITIES`), and full thread/trace/feedback logging (`V_WS5_EVALUATION_EVIDENCE`).
+**30-Second Summary:** Builds the `AI.LEASE_CHUNKS_SEARCH` service, caller-governed custom tools (`SP_SEARCH_LEASE_CLAUSES`, `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`), thread/trace/feedback logging (`V_WS5_EVALUATION_EVIDENCE`), and the local/web trial assistant (`local_trial_agent.py` + `web_trial_agent.py`) using Gemini with automatic Groq fallback.
 
-- **Key Components:** `LEASE_CHUNKS_SEARCH`, `SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`), `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, `AGENT_THREADS`, `AGENT_INTERACTION_TRACES`, `AGENT_FEEDBACK`, `WORKPLACE_CONTEXT_AGENT`, and `V_WS5_EVALUATION_EVIDENCE`.
+- **Key Components:** `LEASE_CHUNKS_SEARCH`, `SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`), `SP_GET_DATA_FRESHNESS`, `SP_LIST_SUPPORTED_CAPABILITIES`, `AGENT_THREADS`, `AGENT_INTERACTION_TRACES`, `AGENT_FEEDBACK`, `V_WS5_EVALUATION_EVIDENCE`, and `web_trial_agent.py`.
 - **Execution Order & File Guide:** See [ws4_agents_search/README.md](ws4_agents_search/README.md) (`00`–`07`, `90`).
 - **Local Validation:**
   ```powershell
@@ -83,9 +109,9 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## WS5: Governance and Evaluation (Mayank Bansal)
 
-**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), records auditable runs in `ANSWER_LOG` and `FEEDBACK_LOG`, and runs a 24-case evaluation suite plus a multi-session persona/adversarial security harness.
+**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), persists auditable runs and LLM provider/model info in `ANSWER_LOG` and `FEEDBACK_LOG`, and powers a 30-case evaluation suite plus a live **Metrics** Scorecard (`V_MODEL_ACCURACY_SCORECARD`).
 
-- **Key Components:** `ROLE_PERMISSION_MATRIX`, `USER_REGION`, `LEGAL_ASSIGNMENT`, `DATA_CLASSIFICATION`, classification tags, Row Access & Masking Policies, `ANSWER_LOG`, `FEEDBACK_LOG`, `RETENTION_POLICY_CONFIG`, `EVALUATION_CASES` (20 M2 + 4 M4 held-back), `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, and `scripts/run_persona_security_eval.ps1`.
+- **Key Components:** `ROLE_PERMISSION_MATRIX`, `USER_REGION`, `LEGAL_ASSIGNMENT`, `DATA_CLASSIFICATION`, classification tags, Row Access & Masking Policies, `ANSWER_LOG`, `FEEDBACK_LOG`, `RETENTION_POLICY_CONFIG`, `EVALUATION_CASES` (20 M2 + 10 M4/edge cases), `V_MODEL_ACCURACY_SCORECARD`, `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, and `scripts/run_persona_security_eval.ps1`.
 - **Execution Order & File Guide:** See [ws5_governance_evaluation/README.md](ws5_governance_evaluation/README.md) (`00`–`06`, `90`).
 - **Local Validation:**
   ```powershell
@@ -98,4 +124,4 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## Next Stage
 
-For remaining live deployment steps (WS4 deployment, WS5 final trace sync, multi-session persona security tests, and M4 demo acceptance), see [docs/NEXT_STAGE_PLAN.md](docs/NEXT_STAGE_PLAN.md).
+For remaining live verification steps (multi-session persona security tests and M4 demo acceptance), see [docs/NEXT_STAGE_PLAN.md](docs/NEXT_STAGE_PLAN.md).

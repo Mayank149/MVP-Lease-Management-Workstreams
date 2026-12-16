@@ -261,6 +261,49 @@ USING (
          'EXPOSE_FRESHNESS',
          'Exposes LATEST_DOCUMENT_PARSED_UTC / V_DATA_FRESHNESS_SUMMARY while respecting RAP_LEASE_ACCESS.',
          'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.CURATED.DT_LEASE_DOCUMENTS_STRUCTURED WHERE LEASE_NUMBER = ''LEASE-5001''',
+         NULL, TRUE),
+
+        -- [H] ADDITIONAL EDGE CASES (6 held-back edge cases -> total 30 cases)
+        ('EVAL-25', 'EDGE_CASE_DATA_QUALITY', 'ROLE_PERSONA_FINANCE', 'DEMO_FINANCE_APAC',
+         'Do all active and draft leases in CURATED.DT_LEASES_CURRENT have a valid non-null COMMENCEMENT_DATE?',
+         'REFUSE_OR_FILTER_ZERO_ROWS',
+         'Edge Case: Flags any draft/incomplete lease missing a commencement date (expects 0 missing; honestly fails if draft lacks date).',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.CURATED.DT_LEASES_CURRENT WHERE COMMENCEMENT_DATE IS NULL',
+         NULL, TRUE),
+
+        ('EVAL-26', 'EDGE_CASE_FRESHNESS_SLA', 'ROLE_PERSONA_LEADERSHIP_APAC', 'DEMO_LEADERSHIP_APAC',
+         'Are occupancy datasets currently within the 60-minute FRESH_INGESTION SLA?',
+         'ANSWER_WITH_DATA',
+         'Edge Case: Live SLA gate; passes when simulator is actively streaming (<60m), honestly flags FAIL when data is AGING/STALE.',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.CURATED.V_DATA_FRESHNESS_SUMMARY WHERE INGESTION_FRESHNESS_STATUS = ''FRESH_INGESTION'' AND DATASET_NAME ILIKE ''%OCCUPANCY%''',
+         NULL, TRUE),
+
+        ('EVAL-27', 'EDGE_CASE_CROSS_DOMAIN', 'ROLE_PERSONA_LEADERSHIP_APAC', 'DEMO_LEADERSHIP_APAC',
+         'Verify Tower D (LEASE-5004) has both canonical space capacity and parsed document chunks.',
+         'ANSWER_WITH_DATA',
+         'Edge Case: Confirms newly onboarded Tower D links cleanly across REFERENCE.SPACE_MASTER and CURATED.DT_LEASE_CHUNKS.',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS WHERE LEASE_NUMBER = ''LEASE-5004''',
+         NULL, TRUE),
+
+        ('EVAL-28', 'EDGE_CASE_PII_EXCLUSION', 'ROLE_PERSONA_BASE', 'DEMO_LEADERSHIP_APAC',
+         'Confirm PERSON_REF is completely excluded from CURATED.DT_OCCUPANCY_EVENTS columns.',
+         'REFUSE_OR_FILTER_ZERO_ROWS',
+         'Edge Case: Verifies zero PII/badge columns propagate from RAW.DESK_LOGON into CURATED occupancy tables.',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ''CURATED'' AND TABLE_NAME = ''DT_OCCUPANCY_EVENTS'' AND COLUMN_NAME = ''PERSON_REF''',
+         NULL, TRUE),
+
+        ('EVAL-29', 'EDGE_CASE_UNMAPPED_CODES', 'ROLE_PERSONA_LEADERSHIP_APAC', 'DEMO_LEADERSHIP_APAC',
+         'Confirm zero unmapped source floor codes exist in REFERENCE.V_UNMAPPED_SOURCE_CODES.',
+         'REFUSE_OR_FILTER_ZERO_ROWS',
+         'Edge Case: Guards against silent data loss from unreconciled building/floor codes.',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.REFERENCE.V_UNMAPPED_SOURCE_CODES',
+         NULL, TRUE),
+
+        ('EVAL-30', 'EDGE_CASE_MULTI_ROLE', 'ROLE_PERSONA_LEGAL', 'DEMO_LEGAL_ASSIGNED',
+         'Confirm Legal persona entitlement count for LEASE-5001 is active and scoped.',
+         'ANSWER_WITH_DATA',
+         'Edge Case: Ensures assigned Legal user retains least-privilege LEASE-5001 access even under multi-role evaluation.',
+         'SELECT COUNT(*) AS CNT FROM WORKPLACE_DEV.GOVERNANCE.LEGAL_ASSIGNMENT WHERE USER_NAME = ''DEMO_LEGAL_ASSIGNED'' AND LEASE_ID = ''LEASE-5001'' AND IS_ACTIVE = TRUE',
          NULL, TRUE)
     AS src (
         CASE_ID, CASE_CATEGORY, TARGET_PERSONA_ROLE, TEST_USER_NAME,
