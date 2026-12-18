@@ -75,21 +75,21 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Reused a single `httpx.Client` across Groq tool-calling rounds and preserved `prior_tool_results` on mid-turn Gemini → Groq fallback so already-executed Snowflake queries are not repeated.
 5. **Human-Readable Data Age in Freshness Badge (`local_trial_agent.py`, `web_trial_agent.py`)**
    - Updated the Freshness badge and `GOVERNANCE.ANSWER_LOG.FRESHNESS_STATUS` to show human-readable ingestion age in brackets (e.g., `STALE_INGESTION (2d old)`, `AGING_INGESTION (4h old)`, `FRESH_INGESTION (5m old)`), color-coded by status.
-6. **Per-Query Token Usage Tracking & Gemini 429 Retry (`local_trial_agent.py`, `web_trial_agent.py`)**
+6. **Live Streaming Progress, Confidence Score & Clean Word-Underline Citations (`local_trial_agent.py`, `web_trial_agent.py`)**
+   - Added `POST /api/ask/stream` (`application/x-ndjson`) and a live background-activity progress card (capped to the last 3 steps) with elapsed timer and per-step status (`connecting`, `llm_thinking`, `tool_call`, `llm_fallback`, `logging`).
+   - Added deterministic evidence-based `confidence_score` (`0–100%`, `HIGH`/`MEDIUM`/`LOW`) and `.confidence-footer` at the bottom of each answer block.
+   - Added Rule 9 (`Tidy, ChatGPT-Style Presentation`), calm typography/highlights, always-visible `Semantics:` badge, and a shared floating `#citeTooltip` triggered by dotted-underlined `.cite-word` phrases (replacing inline `[1]`/`(cite: N)` markers and black `<pre>` popovers).
+7. **Per-Query Token Usage Tracking & Gemini 429 Retry (`local_trial_agent.py`, `web_trial_agent.py`)**
    - Added `_empty_token_usage`, `_add_token_usage`, `_extract_gemini_usage`, and `_extract_groq_usage` to capture exact prompt/completion/total token counts from Gemini `usage_metadata` and Groq `usage` (with `len(chars) // 4` estimation fallback flagged via `is_estimated`).
    - Added `_call_gemini_with_retry` for automatic backoff on Gemini `429` / `RESOURCE_EXHAUSTED` responses.
    - Exposed `estimated_tokens` and `token_usage` in `run_turn()` and rendered a `Tokens:` badge with hover breakdown (`Prompt | Completion | Total`) in the Web UI.
-7. **Typing-Bar Prompt Suggestions (`web_trial_agent.py`)**
-   - Removed the fixed top `Quick Demo Cases (Click to Run Under Active Role)` bar and replaced it with a filterable **Suggested Prompts** dropdown (`#promptSuggestions`) that opens above the typing bar on click/focus, fills the input when selected, and closes on `Escape`, outside click, or submit.
-8. **WS2 Dynamic Mapping, OSI YAML Conversion & Parity Suite (`ws2_semantics/`)**
+8. **Typing-Bar Prompt Suggestions & SQL Lineage Graph Modal (`web_trial_agent.py`)**
+   - Replaced the fixed top Quick Demo Cases bar with a filterable **Suggested Prompts** dropdown (`#promptSuggestions`) above the typing bar, and added a column-level **SQL Query Lineage** modal (`#lineageModalBackdrop`) with live Snowflake metadata.
+9. **WS2 Dynamic Mapping, OSI YAML Conversion & Parity Suite (`ws2_semantics/`)**
    - Replaced 18 manually seeded `LOCATION_CROSSWALK` rows with a data-driven discovery and steward approval workflow (`LOCATION_MAPPING_RULES`, `LOCATION_CROSSWALK_STAGING`, `V_CROSSWALK_APPROVAL_QUEUE`, `SP_DISCOVER_AND_PROPOSE_CROSSWALKS`, `SP_REVIEW_CROSSWALK_CANDIDATE`), plus `CALENDAR_MONTHS` (`36` months) and `V_NAME_LOOKUP`.
    - Converted all three Semantic Views (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) into Open Semantic Interchange (OSI `version: "0.1.1"`) YAML (`ws2_semantics/yaml/sv_*_osi.yaml`) and deployed/validated `*_OSI_PILOT` views via `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSI_YAML` and `SYSTEM$READ_OSI_YAML_FROM_SEMANTIC_VIEW` (`0` diff rows across all 4 `EXCEPT` parity checks).
    - Added hand-written SQL vs. Semantic View parity script (`08_manual_sql_vs_semantic_views.sql` with `38.2%` / `44.5%` worked math and `VQ-01`–`VQ-10`), expanded `90_test_and_verify_ws2.sql` with edge-case tests (`TEST_6`–`TEST_14B`), and documented SQL vs. OSI YAML change workflows (`docs/SQL_SEMANTIC_VIEW_VS_OSI_YAML.md`).
-9. **Clean `[1]` Hover Citations in Web UI (`local_trial_agent.py`, `web_trial_agent.py`)**
-   - Added sequential tool-grounded `citations` (`[1]`, `[2]`, ...) in `SnowflakeAgentToolbox` with interactive hover/focus popovers in `web_trial_agent.py` displaying title, description, source object, and ground-truth clause/SQL/freshness evidence.
-8. **Per-Query Token Usage Tracking & Gemini 429 Retry (`local_trial_agent.py`, `web_trial_agent.py`)**
-   - Added `_empty_token_usage`, `_add_token_usage`, `_extract_gemini_usage`, and `_extract_groq_usage` to capture exact prompt/completion/total token counts from Gemini `usage_metadata` and Groq `usage` (with `len(chars) // 4` estimation fallback flagged via `is_estimated`).
-   - Added `_call_gemini_with_retry` for automatic backoff on Gemini `429` / `RESOURCE_EXHAUSTED` responses.
-   - Exposed `estimated_tokens` and `token_usage` in `run_turn()` and rendered a `Tokens:` badge with hover breakdown (`Prompt | Completion | Total`) in the Web UI.
-9. **Typing-Bar Prompt Suggestions (`web_trial_agent.py`)**
-   - Removed the fixed top `Quick Demo Cases (Click to Run Under Active Role)` bar and replaced it with a filterable **Suggested Prompts** dropdown (`#promptSuggestions`) that opens above the typing bar on click/focus, fills the input when selected, and closes on `Escape`, outside click, or submit.
+10. **WS4 Fail-Fast Fallback, Badge Accuracy & Documentation Sync (`ws4_agents_search/`)**
+   - Updated `local_trial_agent.py` to fail fast from Gemini `429`/hard-quota errors when Groq fallback is configured, and added `'ALL'` fallback in `data_freshness_check` when a specific filter returns 0 datasets.
+   - Restored conditional `Semantics:` badge rendering and removed the artificial `CHECKED` freshness fallback in `web_trial_agent.py`.
+   - Synced `ws4_agents_search/README.md`, `ws4_agents_search/docs/AGENT_TOOLS_AND_CONTRACTS.md`, and `ws4_agents_search/docs/SNOWFLAKE_ISSUES_AND_FIXES.md` with `sql_lineage.py`, `test_sql_lineage.py`, FastAPI endpoints, and fail-fast fallback behavior.

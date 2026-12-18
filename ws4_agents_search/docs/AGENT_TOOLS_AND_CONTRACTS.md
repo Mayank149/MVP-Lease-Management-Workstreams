@@ -45,3 +45,13 @@ All WS4 objects reside in `WORKPLACE_DEV.AI` (owned by `ROLE_WS4_AGENTS`) and ar
 - **Audit & Evaluation Traces (Section 4, Handoff 8):**
   - WS5 reads `WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE` (already granted `SELECT` to `ROLE_WS5_GOVERNANCE`) to populate `GOVERNANCE.ANSWER_LOG` and score evaluation cases.
   - On non-billable Snowflake trials where `DATA_AGENT_RUN` returns `code 399504`, `scripts/web_trial_agent.py` (Web UI) and `scripts/local_trial_agent.py` (CLI) run Gemini (`gemini-3.5-flash-lite`) with automatic Groq fallback (`openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b`) locally while executing all Snowflake tools & read-only SQL under the caller's role (`USE SECONDARY ROLES NONE` for `ROLE_PERSONA_*`) and logging traces/feedback directly into `AI.AGENT_THREADS`, `AI.AGENT_INTERACTION_TRACES`, `AI.AGENT_FEEDBACK`, and `GOVERNANCE.ANSWER_LOG`.
+
+---
+
+## 3. Local Trial Bridge Scripts & Web UI Endpoints (`scripts/`)
+
+| Component | Surface | Purpose |
+| :--- | :--- | :--- |
+| `scripts/local_trial_agent.py` | CLI / `run_turn()` | Gemini primary + fail-fast Groq fallback on `429`/quota, `SP_GET_DATA_FRESHNESS` `'ALL'` fallback when a specific dataset filter matches 0 rows, token usage accounting, deterministic confidence scoring, and Snowflake trace/answer-log persistence |
+| `scripts/web_trial_agent.py` | FastAPI (`:8000`) | Exposes `/health`, `/api/ask`, `/api/ask/stream` (NDJSON progress), `/api/feedback`, `/api/lineage`, `/api/traces`, `/api/feedbacks`, `/api/metrics`, `/api/metrics/run-eval`, and `/` (ChatGPT-style UI with Suggested Prompts, SQL Lineage modal, `Semantics` / `Freshness` / `LLM` / `Tokens` badges, and admin Audit/Feedback/Metrics drawers) |
+| `scripts/sql_lineage.py` | Parser Module | Deterministic SQL & `SEMANTIC_VIEW(...)` table/column lineage parser (with `test_sql_lineage.py` pytest suite) backing `/api/lineage` |
