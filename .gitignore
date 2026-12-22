@@ -19,3 +19,5 @@ Thumbs.db
 
 # Local runner script (kept local, never pushed)
 run.sh
+__pycache__/
+*.pyc

@@ -33,6 +33,8 @@ def extract_pdf_layout_text(pdf_path: Path) -> tuple[str, int]:
             # Strip repeating page header/footer lines so chunks stay focused on lease clauses
             if s == "NORTHSTAR FINANCIAL GROUP - SYNTHETIC COMMERCIAL LEASE (DEMO DATA)":
                 continue
+            if re.match(r"^NORTHSTAR COMMERCIAL LEASE PORTFOLIO\s*-", s):
+                continue
             if re.match(r"^Lease Reference:\s*LEASE-\d+\s*\|", s):
                 continue
             if re.match(r"^Page\s+\d+\s+of\s+\d+$", s):
@@ -45,7 +47,7 @@ def extract_pdf_layout_text(pdf_path: Path) -> tuple[str, int]:
             if not s:
                 continue
             is_boundary = bool(
-                re.match(r"^(SAMPLE COMMERCIAL LEASE AGREEMENT|\d+\.\s+[A-Z]|\d+\.\d+\s+|SCHEDULE\s+\d+|SC-\d+\.|EXECUTION\b|Rent review:|Premises description:|Lease reference:|Premises:|Monthly rent:|Commencement date:|Expiry date:)", s)
+                re.match(r"^(SAMPLE COMMERCIAL LEASE AGREEMENT|COMMERCIAL OFFICE LEASE AGREEMENT|\d+\.\s+[A-Z]|\d+\.\d+\s+|SCHEDULE\s+\d+|ANNEXURE\s+[A-E]\b|[A-E]\.\d+\s+|S\d+\.\d+\s+|SC-\d+\.|EXECUTION\b|Rent review:|Premises description:|Lease reference:|Premises:|Monthly rent:|Commencement date:|Expiry date:)", s)
             )
             if is_boundary and out_lines and out_lines[-1] != "":
                 out_lines.append("")
