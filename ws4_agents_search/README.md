@@ -36,6 +36,7 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 | 5 | [`sql/05_attach_ws2_semantic_views.sql`](sql/05_attach_ws2_semantic_views.sql) | Dynamically attaches WS2 `SV_UTILISATION` / `SV_LEASING` / `SV_WORKPLACE` (safe skip if absent) | `ROLE_WS4_AGENTS` |
 | 6 | [`sql/06_register_snowflake_intelligence.sql`](sql/06_register_snowflake_intelligence.sql) | Adds `WORKPLACE_CONTEXT_AGENT` to `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` | `ROLE_WS4_AGENTS` |
 | 7 | [`sql/07_ws5_governance_hooks.sql`](sql/07_ws5_governance_hooks.sql) | Exposes `AI.V_WS5_EVALUATION_EVIDENCE` for WS5 governance & evaluation | `ROLE_WS4_AGENTS` |
+| 8 | [`sql/08_memory_retention.sql`](sql/08_memory_retention.sql) | Agent memory retention: `AI.V_AGENT_MEMORY_LIFECYCLE` + `AI.SP_APPLY_AGENT_MEMORY_RETENTION` (dry-run default, optional nightly task) | `ROLE_WS4_AGENTS` |
 | 90 | [`sql/90_test_and_verify_ws4.sql`](sql/90_test_and_verify_ws4.sql) | End-to-end verification (search, freshness, follow-up, refusal, feedback, personas) | `ROLE_WS4_AGENTS` |
 
 ---

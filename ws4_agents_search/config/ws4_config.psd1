@@ -8,7 +8,8 @@
         "04_cortex_agent_baseline.sql",
         "05_attach_ws2_semantic_views.sql",
         "06_register_snowflake_intelligence.sql",
-        "07_ws5_governance_hooks.sql"
+        "07_ws5_governance_hooks.sql",
+        "08_memory_retention.sql"
     )
     VerifySqlFile     = "90_test_and_verify_ws4.sql"
 }

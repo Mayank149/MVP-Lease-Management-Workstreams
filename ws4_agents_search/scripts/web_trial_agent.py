@@ -33,7 +33,13 @@ _FRONTEND_DIST = _REPO_ROOT / "frontend" / "dist"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from local_trial_agent import connect_snowflake, list_role_statuses, run_turn  # noqa: E402
+from local_trial_agent import (  # noqa: E402
+    build_irrelevant_question_response,
+    check_question_relevance,
+    connect_snowflake,
+    list_role_statuses,
+    run_turn,
+)
 from sql_lineage import enrich_lineage_with_snowflake, parse_sql_lineage  # noqa: E402
 
 load_dotenv(_SCRIPTS_DIR.parent / ".env", override=True)
@@ -67,17 +73,22 @@ class LineageRequest(BaseModel):
     query_id: str | None = None
 
 
-def _get_llm_config() -> tuple[genai.Client | None, str, str, str]:
+def _get_optional_llm_config() -> tuple[genai.Client | None, str, str, str]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-    if not api_key and not groq_key:
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    client = genai.Client(api_key=api_key) if api_key else None
+    return client, gemini_model, groq_key, groq_model
+
+
+def _get_llm_config() -> tuple[genai.Client | None, str, str, str]:
+    client, gemini_model, groq_key, groq_model = _get_optional_llm_config()
+    if client is None and not groq_key:
         raise HTTPException(
             status_code=500,
             detail="Set GEMINI_API_KEY and/or GROQ_API_KEY in ws4_agents_search/.env or environment.",
         )
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-    client = genai.Client(api_key=api_key) if api_key else None
     return client, gemini_model, groq_key, groq_model
 
 
@@ -138,7 +149,36 @@ def health() -> dict[str, Any]:
 @app.post("/api/ask")
 def ask_agent(req: AskRequest) -> dict[str, Any]:
     """Execute one agent turn against Snowflake and log to AI + GOVERNANCE.ANSWER_LOG."""
-    client, model, groq_key, groq_model = _get_llm_config()
+    question = req.question.strip()
+    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    client, model, groq_key, groq_model = _get_optional_llm_config()
+    guard = check_question_relevance(
+        question,
+        client=client,
+        model=model,
+        groq_api_key=groq_key,
+        groq_model=groq_model,
+        has_thread=bool(req.thread_id),
+    )
+    if not guard["relevant"]:
+        out = build_irrelevant_question_response(
+            question=question,
+            thread_id=req.thread_id or None,
+            reason=guard["reason"],
+            llm_provider=guard.get("classifier_provider"),
+            llm_model=guard.get("classifier_model"),
+            token_usage=guard.get("token_usage"),
+            latency_ms=guard.get("latency_ms", 0),
+        )
+        out["role"] = eff_role
+        return out
+
+    if client is None and not groq_key:
+        raise HTTPException(
+            status_code=500,
+            detail="Set GEMINI_API_KEY and/or GROQ_API_KEY in ws4_agents_search/.env or environment.",
+        )
+
     conn = None
     try:
         conn = connect_snowflake(req.role or None)
@@ -146,12 +186,13 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
             conn,
             client,
             model,
-            req.question.strip(),
+            question,
             req.thread_id or None,
             groq_api_key=groq_key,
             groq_model=groq_model,
+            _skip_preflight=True,
         )
-        out["role"] = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+        out["role"] = eff_role
         return out
     except HTTPException:
         raise
@@ -165,7 +206,8 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
 @app.post("/api/ask/stream")
 def ask_agent_stream(req: AskRequest) -> StreamingResponse:
     """Stream real-time background progress events (NDJSON) followed by final answer."""
-    client, model, groq_key, groq_model = _get_llm_config()
+    question = req.question.strip()
+    client, model, groq_key, groq_model = _get_optional_llm_config()
     eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
     event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
     started = time.perf_counter()
@@ -183,17 +225,43 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
     def worker() -> None:
         conn = None
         try:
+            guard = check_question_relevance(
+                question,
+                client=client,
+                model=model,
+                groq_api_key=groq_key,
+                groq_model=groq_model,
+                has_thread=bool(req.thread_id),
+            )
+            if not guard["relevant"]:
+                out = build_irrelevant_question_response(
+                    question=question,
+                    thread_id=req.thread_id or None,
+                    reason=guard["reason"],
+                    llm_provider=guard.get("classifier_provider"),
+                    llm_model=guard.get("classifier_model"),
+                    token_usage=guard.get("token_usage"),
+                    latency_ms=guard.get("latency_ms", 0),
+                )
+                out["role"] = eff_role
+                event_q.put({"type": "result", "data": out})
+                return
+
+            if client is None and not groq_key:
+                raise RuntimeError("Set GEMINI_API_KEY and/or GROQ_API_KEY in ws4_agents_search/.env or environment.")
+
             push_progress("connecting", f"Connecting to Snowflake under {eff_role}...")
             conn = connect_snowflake(req.role or None)
             out = run_turn(
                 conn,
                 client,
                 model,
-                req.question.strip(),
+                question,
                 req.thread_id or None,
                 groq_api_key=groq_key,
                 groq_model=groq_model,
                 on_progress=push_progress,
+                _skip_preflight=True,
             )
             out["role"] = eff_role
             event_q.put({"type": "result", "data": out})

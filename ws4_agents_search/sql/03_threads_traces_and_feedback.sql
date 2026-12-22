@@ -254,7 +254,11 @@ BEGIN
             OBJECT_CONSTRUCT(
                 'question', QUESTION_TEXT,
                 'answer', COALESCE(ANSWER_TEXT, ''),
-                'created_at_utc', CREATED_AT_UTC
+                'created_at_utc', CREATED_AT_UTC,
+                -- Used by the WS4 memory policy: excluded statuses are not replayed, and a role change
+                -- between turns flushes the thread (see local_trial_agent.MemoryPolicy).
+                'answer_status', ANSWER_STATUS,
+                'user_role', USER_ROLE
             )
         ) WITHIN GROUP (ORDER BY CREATED_AT_UTC ASC),
         ARRAY_CONSTRUCT()
