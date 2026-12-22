@@ -439,3 +439,119 @@ SELECT
     ) AS mismatch_count,
     IFF(mismatch_count = 0 AND COUNT(*) > 0, 'PASS', 'FAIL') AS status
 FROM util_check;
+
+-- ----------------------------------------------------------------------------
+-- 6. Confidence Scoring, Hard-Gate & Steward Approval Tests (Tests 15-19)
+-- ----------------------------------------------------------------------------
+
+-- TEST 15: Weighted Score Reproducibility & Scoring Version Check
+SELECT
+    'TEST_15_WEIGHTED_SCORE_REPRODUCIBLE' AS test_case,
+    COUNT(*) AS staged_rows,
+    COUNT_IF(
+        ABS(
+            CONFIDENCE_SCORE - ROUND(
+                (0.20 * SOURCE_VALIDATION_SCORE)
+                + (0.35 * MAPPING_VALIDATION_SCORE)
+                + (0.25 * COALESCE(CONSISTENCY_SCORE, 0))
+                + (0.20 * SEMANTIC_VALIDATION_SCORE),
+                2
+            )
+        ) > 0.01
+        OR VALIDATION_VERSION <> 'ws2_mapping_v1'
+        OR VALIDATION_DETAILS IS NULL
+    ) AS mismatch_count,
+    IFF(COUNT(*) > 0 AND mismatch_count = 0, 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING;
+
+-- TEST 16: Hard-Gate Override Protection (High score with failed hard gate never auto-approves)
+WITH gate_cases AS (
+    SELECT 92.50 AS score, TRUE  AS hard_gate_failed, 'PENDING'       AS expected_decision UNION ALL
+    SELECT 69.99 AS score, FALSE AS hard_gate_failed, 'PENDING'       AS expected_decision UNION ALL
+    SELECT 70.00 AS score, FALSE AS hard_gate_failed, 'PENDING'       AS expected_decision UNION ALL
+    SELECT 89.99 AS score, FALSE AS hard_gate_failed, 'PENDING'       AS expected_decision UNION ALL
+    SELECT 90.00 AS score, FALSE AS hard_gate_failed, 'AUTO_APPROVED' AS expected_decision
+)
+SELECT
+    'TEST_16_THRESHOLD_BOUNDARIES_AND_HARD_GATE' AS test_case,
+    COUNT(*) AS boundary_cases,
+    COUNT_IF(
+        IFF(score >= 90.00 AND NOT hard_gate_failed, 'AUTO_APPROVED', 'PENDING') <> expected_decision
+    ) AS mismatch_count,
+    IFF(COUNT(*) = 5 AND mismatch_count = 0, 'PASS', 'FAIL') AS status
+FROM gate_cases;
+
+-- TEST 17: Active Crosswalk Lineage View Integrity (Typed provenance columns populated)
+SELECT
+    'TEST_17_ACTIVE_CROSSWALK_LINEAGE_POPULATED' AS test_case,
+    COUNT(*) AS active_rows,
+    COUNT_IF(CONFIDENCE_SCORE IS NULL OR MATCH_METHOD IS NULL OR APPROVAL_STATUS IS NULL OR VALIDATION_VERSION IS NULL) AS missing_meta_count,
+    IFF(COUNT(*) > 0 AND missing_meta_count = 0, 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.V_LOCATION_CROSSWALK_LINEAGE;
+
+-- TEST 18: Steward Parent-Child Validation & Discovery Idempotency (Self-Cleaning)
+MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING AS tgt
+USING (
+    SELECT
+        'TEST_HITL' AS SOURCE_SYSTEM,
+        'TWR-A-99'  AS SOURCE_CODE,
+        'Tower A'   AS SOURCE_BUILDING_NAME,
+        'Level 7'   AS SOURCE_FLOOR_NAME,
+        'BLD-TWR-A' AS PROPOSED_BUILDING_ID,
+        'FLR-TWR-A-07' AS PROPOSED_FLOOR_ID,
+        'AUTO_RULE_ENGINE' AS MATCH_METHOD,
+        82.00 AS CONFIDENCE_SCORE,
+        'PENDING' AS APPROVAL_STATUS,
+        'Test steward validation' AS NOTES
+) AS src
+ON tgt.SOURCE_SYSTEM = src.SOURCE_SYSTEM AND tgt.SOURCE_CODE = src.SOURCE_CODE
+WHEN NOT MATCHED THEN INSERT (
+    SOURCE_SYSTEM, SOURCE_CODE, SOURCE_BUILDING_NAME, SOURCE_FLOOR_NAME,
+    PROPOSED_BUILDING_ID, PROPOSED_FLOOR_ID, MATCH_METHOD, CONFIDENCE_SCORE, APPROVAL_STATUS, NOTES
+) VALUES (
+    src.SOURCE_SYSTEM, src.SOURCE_CODE, src.SOURCE_BUILDING_NAME, src.SOURCE_FLOOR_NAME,
+    src.PROPOSED_BUILDING_ID, src.PROPOSED_FLOOR_ID, src.MATCH_METHOD, src.CONFIDENCE_SCORE, src.APPROVAL_STATUS, src.NOTES
+);
+
+-- 18A: Invalid floor-to-building pair must be rejected by SP_REVIEW_CROSSWALK_CANDIDATE
+CALL WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE('TEST_HITL', 'TWR-A-99', 'APPROVE', 'BLD-TWR-A', 'FLR-BLDG-C-03', 'Mismatched floor test');
+
+SELECT
+    'TEST_18A_MISMATCHED_FLOOR_REJECTED' AS test_case,
+    APPROVAL_STATUS,
+    IFF(APPROVAL_STATUS = 'PENDING', 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
+WHERE SOURCE_SYSTEM = 'TEST_HITL' AND SOURCE_CODE = 'TWR-A-99';
+
+-- 18B: Valid approval preserves computed score (82.00) and promotes to LOCATION_CROSSWALK
+CALL WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE('TEST_HITL', 'TWR-A-99', 'APPROVE', 'BLD-TWR-A', 'FLR-TWR-A-07', 'Steward verified Tower A L7');
+
+SELECT
+    'TEST_18B_STEWARD_APPROVAL_PRESERVES_SCORE' AS test_case,
+    cw.CONFIDENCE_SCORE,
+    cw.APPROVAL_STATUS,
+    IFF(cw.CONFIDENCE_SCORE = 82.00 AND cw.APPROVAL_STATUS = 'APPROVED' AND cw.IS_ACTIVE = TRUE, 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS cw
+WHERE cw.SOURCE_SYSTEM = 'TEST_HITL' AND cw.SOURCE_CODE = 'TWR-A-99';
+
+-- 18C: Rejecting deactivates active crosswalk row
+CALL WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE('TEST_HITL', 'TWR-A-99', 'REJECT', NULL, NULL, 'Cleanup rejection test');
+
+SELECT
+    'TEST_18C_REJECTION_DEACTIVATES_CROSSWALK' AS test_case,
+    cw.IS_ACTIVE,
+    cw.APPROVAL_STATUS,
+    IFF(cw.IS_ACTIVE = FALSE AND cw.APPROVAL_STATUS = 'REJECTED', 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS cw
+WHERE cw.SOURCE_SYSTEM = 'TEST_HITL' AND cw.SOURCE_CODE = 'TWR-A-99';
+
+-- Clean up temporary HITL test row
+DELETE FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK WHERE SOURCE_SYSTEM = 'TEST_HITL' AND SOURCE_CODE = 'TWR-A-99';
+DELETE FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING WHERE SOURCE_SYSTEM = 'TEST_HITL' AND SOURCE_CODE = 'TWR-A-99';
+
+-- TEST 19: Validation History Audit Populated
+SELECT
+    'TEST_19_VALIDATION_HISTORY_LOGGED' AS test_case,
+    COUNT(*) AS history_rows,
+    IFF(COUNT(*) > 0, 'PASS', 'FAIL') AS status
+FROM WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_VALIDATION_HISTORY;

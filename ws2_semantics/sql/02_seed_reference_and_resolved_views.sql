@@ -91,17 +91,17 @@ WHEN NOT MATCHED THEN
     VALUES (src.RULE_ID, src.TARGET_TYPE, src.MATCH_PATTERN, src.BUILDING_ID, src.FLOOR_NUMBER, src.CONFIDENCE_SCORE, src.PRIORITY, src.DESCRIPTION);
 
 -- ----------------------------------------------------------------------------
--- 3b. Dynamic Crosswalk Discovery & Auto-Approval Procedure
---     Reads WS3 CURATED.V_SOURCE_LOCATION_IDENTIFIERS + DT_OCCUPANCY_EVENTS,
---     resolves building & floor dynamically, stages candidates, auto-approves
---     high-confidence matches (>= threshold), and queues unknowns as PENDING.
+-- 3b. Dynamic Crosswalk Discovery & 4-Checkpoint Confidence Scoring Procedure
+--     Weighted score: 0.20*S + 0.35*M + 0.25*X + 0.20*V (version: ws2_mapping_v1)
+--     Hard-failure gates override any high score. Never overwrites steward
+--     APPROVED or REJECTED decisions.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.REFERENCE.SP_DISCOVER_AND_PROPOSE_CROSSWALKS(
     AUTO_APPROVE_THRESHOLD NUMBER DEFAULT 90
 )
 RETURNS STRING
 LANGUAGE SQL
-COMMENT = 'WS2: Dynamically discovers source location codes, proposes canonical mappings, and promotes approved matches.'
+COMMENT = 'WS2: 4-checkpoint confidence scoring, hard gates, staging, validation history, and crosswalk promotion.'
 EXECUTE AS CALLER
 AS
 $$
@@ -109,181 +109,387 @@ DECLARE
     v_staged   NUMBER DEFAULT 0;
     v_promoted NUMBER DEFAULT 0;
     v_pending  NUMBER DEFAULT 0;
+    v_failed   NUMBER DEFAULT 0;
 BEGIN
-    MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING AS tgt
-    USING (
-        WITH sensor_context AS (
-            SELECT
-                UPPER(TRIM(SOURCE_FLOOR_CODE)) AS SOURCE_CODE,
-                MAX(SOURCE_BUILDING_LABEL)     AS ENRICHED_BUILDING_NAME,
-                MAX(SOURCE_FLOOR_LABEL)        AS ENRICHED_FLOOR_NAME
-            FROM WORKPLACE_DEV.CURATED.DT_OCCUPANCY_EVENTS
-            WHERE SOURCE_FLOOR_CODE IS NOT NULL
-            GROUP BY UPPER(TRIM(SOURCE_FLOOR_CODE))
-        ),
-        dedup_sources AS (
-            SELECT
-                UPPER(TRIM(s.SOURCE_SYSTEM))                                   AS SOURCE_SYSTEM,
-                UPPER(TRIM(s.SOURCE_FLOOR_CODE))                               AS SOURCE_CODE,
-                COALESCE(NULLIF(TRIM(s.SOURCE_BUILDING_NAME), ''), sc.ENRICHED_BUILDING_NAME) AS EFF_BUILDING_NAME,
-                COALESCE(NULLIF(TRIM(s.SOURCE_FLOOR_NAME), ''), sc.ENRICHED_FLOOR_NAME)       AS EFF_FLOOR_NAME,
-                UPPER(
-                    COALESCE(NULLIF(TRIM(s.SOURCE_BUILDING_NAME), ''), sc.ENRICHED_BUILDING_NAME, '') || ' ' ||
-                    COALESCE(NULLIF(TRIM(s.SOURCE_FLOOR_NAME), ''), sc.ENRICHED_FLOOR_NAME, '') || ' ' ||
-                    UPPER(TRIM(s.SOURCE_FLOOR_CODE))
-                ) AS COMBINED_TEXT
-            FROM WORKPLACE_DEV.CURATED.V_SOURCE_LOCATION_IDENTIFIERS AS s
-            LEFT JOIN sensor_context AS sc
-                ON UPPER(TRIM(s.SOURCE_SYSTEM)) = 'SENSOR_READING'
-               AND UPPER(TRIM(s.SOURCE_FLOOR_CODE)) = sc.SOURCE_CODE
-            WHERE NULLIF(TRIM(s.SOURCE_FLOOR_CODE), '') IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY UPPER(TRIM(s.SOURCE_SYSTEM)), UPPER(TRIM(s.SOURCE_FLOOR_CODE))
-                ORDER BY LENGTH(COALESCE(s.SOURCE_FLOOR_NAME, '')) DESC, s.SOURCE_BUILDING_NAME DESC NULLS LAST
-            ) = 1
-        ),
-        bldg_resolved AS (
-            SELECT
-                ds.*,
-                COALESCE(
-                    b_exact.BUILDING_ID,
-                    r_bldg.BUILDING_ID
-                ) AS PROPOSED_BUILDING_ID,
-                CASE
-                    WHEN b_exact.BUILDING_ID IS NOT NULL THEN 95.00
-                    WHEN r_bldg.BUILDING_ID IS NOT NULL  THEN r_bldg.CONFIDENCE_SCORE
-                    ELSE 0.00
-                END AS BLDG_CONFIDENCE,
-                CASE
-                    WHEN b_exact.BUILDING_ID IS NOT NULL THEN 'AUTO_DATA_ENRICHED'
-                    WHEN r_bldg.BUILDING_ID IS NOT NULL  THEN 'AUTO_RULE_ENGINE'
-                    ELSE 'UNMATCHED_MANUAL_REVIEW'
-                END AS BLDG_METHOD
-            FROM dedup_sources AS ds
-            LEFT JOIN WORKPLACE_DEV.REFERENCE.BUILDINGS AS b_exact
-                ON b_exact.IS_ACTIVE = TRUE
-               AND (
-                   ds.COMBINED_TEXT ILIKE '%' || b_exact.BUILDING_NAME || '%'
-                   OR ds.COMBINED_TEXT ILIKE '%' || b_exact.BUILDING_CODE || '%'
-               )
-            LEFT JOIN WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_RULES AS r_bldg
-                ON r_bldg.TARGET_TYPE = 'BUILDING_ALIAS'
-               AND r_bldg.IS_ACTIVE = TRUE
-               AND REGEXP_LIKE(ds.COMBINED_TEXT, '.*' || r_bldg.MATCH_PATTERN || '.*', 'i')
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY ds.SOURCE_SYSTEM, ds.SOURCE_CODE
-                ORDER BY IFF(b_exact.BUILDING_ID IS NOT NULL, 0, 1) ASC, COALESCE(r_bldg.PRIORITY, 999) ASC
-            ) = 1
-        ),
-        floor_resolved AS (
-            SELECT
-                br.*,
-                COALESCE(
-                    TRY_TO_NUMBER(REGEXP_SUBSTR(br.COMBINED_TEXT, '(?:LEVEL|FLOOR|FL|F|L)[-\\s]*0*([0-9]+)', 1, 1, 'ie', 1)),
-                    TRY_TO_NUMBER(REGEXP_SUBSTR(br.SOURCE_CODE, '-0*([0-9]+)$', 1, 1, 'ie', 1)),
-                    r_flr.FLOOR_NUMBER
-                ) AS PARSED_FLOOR_NUMBER
-            FROM bldg_resolved AS br
-            LEFT JOIN WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_RULES AS r_flr
-                ON r_flr.TARGET_TYPE = 'FLOOR_TOKEN'
-               AND r_flr.IS_ACTIVE = TRUE
-               AND REGEXP_LIKE(br.COMBINED_TEXT, '.*' || r_flr.MATCH_PATTERN || '.*', 'i')
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY br.SOURCE_SYSTEM, br.SOURCE_CODE
-                ORDER BY COALESCE(r_flr.PRIORITY, 999) ASC
-            ) = 1
-        )
+    CREATE OR REPLACE TEMPORARY TABLE WORKPLACE_DEV.REFERENCE._TMP_WS2_SCORED AS
+    WITH sensor_context AS (
         SELECT
-            fr.SOURCE_SYSTEM,
-            fr.SOURCE_CODE,
-            fr.EFF_BUILDING_NAME                                           AS SOURCE_BUILDING_NAME,
-            fr.EFF_FLOOR_NAME                                              AS SOURCE_FLOOR_NAME,
-            fr.PROPOSED_BUILDING_ID,
-            f.FLOOR_ID                                                     AS PROPOSED_FLOOR_ID,
-            IFF(f.FLOOR_ID IS NOT NULL, fr.BLDG_METHOD, 'UNMATCHED_MANUAL_REVIEW') AS MATCH_METHOD,
-            IFF(f.FLOOR_ID IS NOT NULL, fr.BLDG_CONFIDENCE, 0.00)          AS CONFIDENCE_SCORE,
-            IFF(
-                f.FLOOR_ID IS NOT NULL AND fr.BLDG_CONFIDENCE >= :AUTO_APPROVE_THRESHOLD,
-                'AUTO_APPROVED',
-                'PENDING'
-            )                                                              AS APPROVAL_STATUS,
-            IFF(
-                f.FLOOR_ID IS NOT NULL,
-                'Auto-resolved building=' || fr.PROPOSED_BUILDING_ID || ', floor_num=' || fr.PARSED_FLOOR_NUMBER::STRING,
-                'Requires steward review in LOCATION_CROSSWALK_STAGING'
-            )                                                              AS NOTES
+            UPPER(TRIM(SOURCE_FLOOR_CODE)) AS SOURCE_CODE,
+            MAX(SOURCE_BUILDING_LABEL)     AS ENRICHED_BUILDING_NAME,
+            MAX(SOURCE_FLOOR_LABEL)        AS ENRICHED_FLOOR_NAME
+        FROM WORKPLACE_DEV.CURATED.DT_OCCUPANCY_EVENTS
+        WHERE SOURCE_FLOOR_CODE IS NOT NULL
+        GROUP BY UPPER(TRIM(SOURCE_FLOOR_CODE))
+    ),
+    raw_source_counts AS (
+        SELECT
+            UPPER(TRIM(SOURCE_SYSTEM))     AS SOURCE_SYSTEM,
+            UPPER(TRIM(SOURCE_FLOOR_CODE)) AS SOURCE_CODE,
+            COUNT(*)                       AS RAW_OCCURRENCES
+        FROM WORKPLACE_DEV.CURATED.V_SOURCE_LOCATION_IDENTIFIERS
+        WHERE NULLIF(TRIM(SOURCE_FLOOR_CODE), '') IS NOT NULL
+        GROUP BY UPPER(TRIM(SOURCE_SYSTEM)), UPPER(TRIM(SOURCE_FLOOR_CODE))
+    ),
+    dedup_sources AS (
+        SELECT
+            UPPER(TRIM(s.SOURCE_SYSTEM))                                   AS SOURCE_SYSTEM,
+            UPPER(TRIM(s.SOURCE_FLOOR_CODE))                               AS SOURCE_CODE,
+            COALESCE(NULLIF(TRIM(s.SOURCE_BUILDING_NAME), ''), sc.ENRICHED_BUILDING_NAME) AS EFF_BUILDING_NAME,
+            COALESCE(NULLIF(TRIM(s.SOURCE_FLOOR_NAME), ''), sc.ENRICHED_FLOOR_NAME)       AS EFF_FLOOR_NAME,
+            UPPER(
+                COALESCE(NULLIF(TRIM(s.SOURCE_BUILDING_NAME), ''), sc.ENRICHED_BUILDING_NAME, '') || ' ' ||
+                COALESCE(NULLIF(TRIM(s.SOURCE_FLOOR_NAME), ''), sc.ENRICHED_FLOOR_NAME, '') || ' ' ||
+                UPPER(TRIM(s.SOURCE_FLOOR_CODE))
+            ) AS COMBINED_TEXT,
+            COALESCE(rsc.RAW_OCCURRENCES, 1)                               AS RAW_OCCURRENCES
+        FROM WORKPLACE_DEV.CURATED.V_SOURCE_LOCATION_IDENTIFIERS AS s
+        LEFT JOIN sensor_context AS sc
+            ON UPPER(TRIM(s.SOURCE_SYSTEM)) = 'SENSOR_READING'
+           AND UPPER(TRIM(s.SOURCE_FLOOR_CODE)) = sc.SOURCE_CODE
+        LEFT JOIN raw_source_counts AS rsc
+            ON UPPER(TRIM(s.SOURCE_SYSTEM)) = rsc.SOURCE_SYSTEM
+           AND UPPER(TRIM(s.SOURCE_FLOOR_CODE)) = rsc.SOURCE_CODE
+        WHERE NULLIF(TRIM(s.SOURCE_FLOOR_CODE), '') IS NOT NULL
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY UPPER(TRIM(s.SOURCE_SYSTEM)), UPPER(TRIM(s.SOURCE_FLOOR_CODE))
+            ORDER BY LENGTH(COALESCE(s.SOURCE_FLOOR_NAME, '')) DESC, s.SOURCE_BUILDING_NAME DESC NULLS LAST
+        ) = 1
+    ),
+    bldg_candidates AS (
+        SELECT
+            ds.*,
+            COALESCE(b_exact.BUILDING_ID, r_bldg.BUILDING_ID) AS PROPOSED_BUILDING_ID,
+            COALESCE(b_exact.IS_ACTIVE, r_bldg_b.IS_ACTIVE, FALSE) AS BUILDING_IS_ACTIVE,
+            COUNT(DISTINCT COALESCE(b_exact.BUILDING_ID, r_bldg.BUILDING_ID)) OVER (
+                PARTITION BY ds.SOURCE_SYSTEM, ds.SOURCE_CODE
+            ) AS DISTINCT_BLDG_MATCHES,
+            CASE
+                WHEN b_exact.BUILDING_ID IS NOT NULL THEN 95.00
+                WHEN r_bldg.BUILDING_ID IS NOT NULL  THEN r_bldg.CONFIDENCE_SCORE
+                ELSE 0.00
+            END AS RULE_BLDG_CONFIDENCE,
+            CASE
+                WHEN b_exact.BUILDING_ID IS NOT NULL THEN 'AUTO_DATA_ENRICHED'
+                WHEN r_bldg.BUILDING_ID IS NOT NULL  THEN 'AUTO_RULE_ENGINE'
+                ELSE 'UNMATCHED_MANUAL_REVIEW'
+            END AS MATCH_METHOD
+        FROM dedup_sources AS ds
+        LEFT JOIN WORKPLACE_DEV.REFERENCE.BUILDINGS AS b_exact
+            ON b_exact.IS_ACTIVE = TRUE
+           AND (
+               ds.COMBINED_TEXT ILIKE '%' || b_exact.BUILDING_NAME || '%'
+               OR ds.COMBINED_TEXT ILIKE '%' || b_exact.BUILDING_CODE || '%'
+           )
+        LEFT JOIN WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_RULES AS r_bldg
+            ON r_bldg.TARGET_TYPE = 'BUILDING_ALIAS'
+           AND r_bldg.IS_ACTIVE = TRUE
+           AND REGEXP_LIKE(ds.COMBINED_TEXT, '.*' || r_bldg.MATCH_PATTERN || '.*', 'i')
+        LEFT JOIN WORKPLACE_DEV.REFERENCE.BUILDINGS AS r_bldg_b
+            ON r_bldg.BUILDING_ID = r_bldg_b.BUILDING_ID
+    ),
+    bldg_resolved AS (
+        SELECT *
+        FROM bldg_candidates
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY SOURCE_SYSTEM, SOURCE_CODE
+            ORDER BY IFF(MATCH_METHOD = 'AUTO_DATA_ENRICHED', 0, 1) ASC, RULE_BLDG_CONFIDENCE DESC
+        ) = 1
+    ),
+    floor_resolved AS (
+        SELECT
+            br.*,
+            COALESCE(
+                TRY_TO_NUMBER(REGEXP_SUBSTR(br.COMBINED_TEXT, '(LEVEL|FLOOR|FL|F|L)[- [:space:]]*0*([0-9]+)', 1, 1, 'ie', 2)),
+                TRY_TO_NUMBER(REGEXP_SUBSTR(br.SOURCE_CODE, '-0*([0-9]+)$', 1, 1, 'ie', 1)),
+                r_flr.FLOOR_NUMBER
+            ) AS PARSED_FLOOR_NUMBER
+        FROM bldg_resolved AS br
+        LEFT JOIN WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_RULES AS r_flr
+            ON r_flr.TARGET_TYPE = 'FLOOR_TOKEN'
+           AND r_flr.IS_ACTIVE = TRUE
+           AND REGEXP_LIKE(br.COMBINED_TEXT, '.*' || r_flr.MATCH_PATTERN || '.*', 'i')
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY br.SOURCE_SYSTEM, br.SOURCE_CODE
+            ORDER BY COALESCE(r_flr.PRIORITY, 999) ASC
+        ) = 1
+    ),
+    floor_joined AS (
+        SELECT
+            fr.*,
+            f.FLOOR_ID                                     AS PROPOSED_FLOOR_ID,
+            COALESCE(f.IS_ACTIVE, FALSE)                   AS FLOOR_IS_ACTIVE,
+            (f.BUILDING_ID = fr.PROPOSED_BUILDING_ID)      AS FLOOR_BELONGS_TO_BLDG
         FROM floor_resolved AS fr
         LEFT JOIN WORKPLACE_DEV.REFERENCE.FLOORS AS f
             ON fr.PROPOSED_BUILDING_ID = f.BUILDING_ID
-           AND fr.PARSED_FLOOR_NUMBER = f.FLOOR_NUMBER
+           AND fr.PARSED_FLOOR_NUMBER  = f.FLOOR_NUMBER
            AND f.IS_ACTIVE = TRUE
-    ) AS src
+    ),
+    cross_source_evidence AS (
+        SELECT
+            fj.*,
+            (
+                SELECT COUNT(DISTINCT fj2.SOURCE_SYSTEM)
+                FROM floor_joined AS fj2
+                WHERE fj2.PROPOSED_FLOOR_ID = fj.PROPOSED_FLOOR_ID
+                  AND fj2.PROPOSED_FLOOR_ID IS NOT NULL
+                  AND fj2.SOURCE_SYSTEM <> fj.SOURCE_SYSTEM
+            ) AS PEER_SYSTEM_COUNT,
+            (
+                SELECT COUNT(DISTINCT fj2.PROPOSED_FLOOR_ID)
+                FROM floor_joined AS fj2
+                WHERE fj2.SOURCE_CODE = fj.SOURCE_CODE
+                  AND fj2.PROPOSED_FLOOR_ID IS NOT NULL
+            ) AS DISTINCT_FLOOR_CLAIMS_FOR_CODE,
+            (
+                SELECT COUNT(*)
+                FROM WORKPLACE_DEV.REFERENCE.SPACE_MASTER AS sm
+                WHERE sm.FLOOR_ID = fj.PROPOSED_FLOOR_ID
+            ) AS HAS_SPACE_MASTER_ROW
+        FROM floor_joined AS fj
+    ),
+    checkpoints AS (
+        SELECT
+            cs.*,
+            IFF(NULLIF(TRIM(cs.SOURCE_SYSTEM), '') IS NOT NULL AND NULLIF(TRIM(cs.SOURCE_CODE), '') IS NOT NULL,
+                IFF(cs.EFF_BUILDING_NAME IS NOT NULL OR cs.EFF_FLOOR_NAME IS NOT NULL, 100.00, 90.00),
+                0.00
+            ) AS S_SCORE,
+            IFF(NULLIF(TRIM(cs.SOURCE_SYSTEM), '') IS NOT NULL AND NULLIF(TRIM(cs.SOURCE_CODE), '') IS NOT NULL, 'PASS', 'FAIL') AS S_STATUS,
+            IFF(NULLIF(TRIM(cs.SOURCE_SYSTEM), '') IS NOT NULL AND NULLIF(TRIM(cs.SOURCE_CODE), '') IS NOT NULL,
+                'Source system and normalized source code are present',
+                'Missing or blank source_system / source_code'
+            ) AS S_REASON,
+
+            CASE
+                WHEN cs.PROPOSED_BUILDING_ID IS NULL OR NOT cs.BUILDING_IS_ACTIVE THEN 0.00
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR NOT cs.FLOOR_IS_ACTIVE THEN 0.00
+                WHEN NOT COALESCE(cs.FLOOR_BELONGS_TO_BLDG, FALSE) THEN 0.00
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 50.00
+                ELSE cs.RULE_BLDG_CONFIDENCE
+            END AS M_SCORE,
+            CASE
+                WHEN cs.PROPOSED_BUILDING_ID IS NULL OR NOT cs.BUILDING_IS_ACTIVE THEN 'FAIL'
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR NOT cs.FLOOR_IS_ACTIVE THEN 'FAIL'
+                WHEN NOT COALESCE(cs.FLOOR_BELONGS_TO_BLDG, FALSE) THEN 'FAIL'
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 'FAIL'
+                ELSE 'PASS'
+            END AS M_STATUS,
+            CASE
+                WHEN cs.PROPOSED_BUILDING_ID IS NULL OR NOT cs.BUILDING_IS_ACTIVE THEN 'Canonical building missing or inactive'
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR NOT cs.FLOOR_IS_ACTIVE THEN 'Canonical floor missing or inactive'
+                WHEN NOT COALESCE(cs.FLOOR_BELONGS_TO_BLDG, FALSE) THEN 'Floor does not belong to proposed building'
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 'Ambiguous: matched multiple canonical buildings'
+                ELSE 'Active building and floor exist; floor belongs to building'
+            END AS M_REASON,
+
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL THEN 0.00
+                WHEN cs.DISTINCT_FLOOR_CLAIMS_FOR_CODE > 1 THEN 0.00
+                WHEN cs.PEER_SYSTEM_COUNT >= 3 THEN 100.00
+                WHEN cs.PEER_SYSTEM_COUNT >= 1 THEN 85.00
+                ELSE NULL
+            END AS X_SCORE,
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL THEN 'FAIL'
+                WHEN cs.DISTINCT_FLOOR_CLAIMS_FOR_CODE > 1 THEN 'FAIL'
+                WHEN cs.PEER_SYSTEM_COUNT >= 3 THEN 'PASS'
+                WHEN cs.PEER_SYSTEM_COUNT >= 1 THEN 'PARTIAL'
+                ELSE 'NOT_EVALUATED'
+            END AS X_STATUS,
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL THEN 'Cannot evaluate cross-source consistency without canonical floor'
+                WHEN cs.DISTINCT_FLOOR_CLAIMS_FOR_CODE > 1 THEN 'Conflicting canonical floor claims across source systems'
+                WHEN cs.PEER_SYSTEM_COUNT >= 3 THEN 'All related source systems corroborate canonical floor'
+                WHEN cs.PEER_SYSTEM_COUNT >= 1 THEN 'Related source evidence agrees with limited peer coverage'
+                ELSE 'No peer source-system evidence available (NOT_EVALUATED)'
+            END AS X_REASON,
+
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR cs.PROPOSED_BUILDING_ID IS NULL THEN 0.00
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 0.00
+                WHEN cs.HAS_SPACE_MASTER_ROW >= 1 THEN 95.00
+                ELSE 90.00
+            END AS V_SCORE,
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR cs.PROPOSED_BUILDING_ID IS NULL THEN 'FAIL'
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 'FAIL'
+                ELSE 'PASS'
+            END AS V_STATUS,
+            CASE
+                WHEN cs.PROPOSED_FLOOR_ID IS NULL OR cs.PROPOSED_BUILDING_ID IS NULL THEN 'Unresolved mapping cannot satisfy semantic grain'
+                WHEN cs.DISTINCT_BLDG_MATCHES > 1 THEN 'Ambiguous mapping risks fan-out in resolved views'
+                ELSE 'Resolved mapping satisfies uniqueness and 1:1 floor grain checks'
+            END AS V_REASON
+        FROM cross_source_evidence AS cs
+    ),
+    final_scored AS (
+        SELECT
+            c.*,
+            ROUND(
+                (0.20 * c.S_SCORE)
+                + (0.35 * c.M_SCORE)
+                + (0.25 * COALESCE(c.X_SCORE, 0.00))
+                + (0.20 * c.V_SCORE),
+                2
+            ) AS FINAL_SCORE,
+            (
+                c.S_STATUS = 'FAIL'
+                OR c.M_STATUS = 'FAIL'
+                OR c.X_STATUS = 'FAIL'
+                OR c.V_STATUS = 'FAIL'
+                OR c.X_STATUS = 'NOT_EVALUATED'
+                OR c.DISTINCT_BLDG_MATCHES > 1
+                OR c.DISTINCT_FLOOR_CLAIMS_FOR_CODE > 1
+            ) AS HARD_GATE_FAILED,
+            CASE
+                WHEN c.S_STATUS = 'FAIL' THEN c.S_REASON
+                WHEN c.M_STATUS = 'FAIL' THEN c.M_REASON
+                WHEN c.X_STATUS = 'FAIL' THEN c.X_REASON
+                WHEN c.V_STATUS = 'FAIL' THEN c.V_REASON
+                WHEN c.X_STATUS = 'NOT_EVALUATED' THEN 'Required checkpoint cross_source_consistency is NOT_EVALUATED'
+                ELSE NULL
+            END AS HARD_GATE_REASON
+        FROM checkpoints AS c
+    )
+    SELECT
+        fs.*,
+        IFF(
+            fs.FINAL_SCORE >= :AUTO_APPROVE_THRESHOLD AND NOT fs.HARD_GATE_FAILED,
+            'AUTO_APPROVED',
+            'PENDING'
+        ) AS COMPUTED_APPROVAL_STATUS,
+        OBJECT_CONSTRUCT(
+            'validation_version', 'ws2_mapping_v1',
+            'source_validation', OBJECT_CONSTRUCT('status', fs.S_STATUS, 'score', fs.S_SCORE, 'reason', fs.S_REASON),
+            'canonical_mapping', OBJECT_CONSTRUCT('status', fs.M_STATUS, 'score', fs.M_SCORE, 'reason', fs.M_REASON),
+            'cross_source_consistency', OBJECT_CONSTRUCT('status', fs.X_STATUS, 'score', fs.X_SCORE, 'reason', fs.X_REASON),
+            'semantic_validation', OBJECT_CONSTRUCT('status', fs.V_STATUS, 'score', fs.V_SCORE, 'reason', fs.V_REASON),
+            'hard_gate_failed', fs.HARD_GATE_FAILED,
+            'hard_gate_reason', fs.HARD_GATE_REASON,
+            'final_confidence_score', fs.FINAL_SCORE
+        ) AS VALIDATION_DETAILS_JSON
+    FROM final_scored AS fs;
+
+    -- Stage results into LOCATION_CROSSWALK_STAGING without overwriting steward APPROVED/REJECTED decisions
+    MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING AS tgt
+    USING WORKPLACE_DEV.REFERENCE._TMP_WS2_SCORED AS src
     ON tgt.SOURCE_SYSTEM = src.SOURCE_SYSTEM
-    AND tgt.SOURCE_CODE = src.SOURCE_CODE
+    AND tgt.SOURCE_CODE  = src.SOURCE_CODE
     WHEN MATCHED AND tgt.APPROVAL_STATUS NOT IN ('APPROVED', 'REJECTED') THEN
         UPDATE SET
-            tgt.SOURCE_BUILDING_NAME = src.SOURCE_BUILDING_NAME,
-            tgt.SOURCE_FLOOR_NAME    = src.SOURCE_FLOOR_NAME,
-            tgt.PROPOSED_BUILDING_ID = src.PROPOSED_BUILDING_ID,
-            tgt.PROPOSED_FLOOR_ID    = src.PROPOSED_FLOOR_ID,
-            tgt.MATCH_METHOD         = src.MATCH_METHOD,
-            tgt.CONFIDENCE_SCORE     = src.CONFIDENCE_SCORE,
-            tgt.APPROVAL_STATUS      = src.APPROVAL_STATUS,
-            tgt.NOTES                = src.NOTES,
-            tgt.UPDATED_AT           = CURRENT_TIMESTAMP()
+            tgt.SOURCE_BUILDING_NAME      = src.EFF_BUILDING_NAME,
+            tgt.SOURCE_FLOOR_NAME         = src.EFF_FLOOR_NAME,
+            tgt.PROPOSED_BUILDING_ID      = src.PROPOSED_BUILDING_ID,
+            tgt.PROPOSED_FLOOR_ID         = src.PROPOSED_FLOOR_ID,
+            tgt.MATCH_METHOD              = src.MATCH_METHOD,
+            tgt.CONFIDENCE_SCORE          = src.FINAL_SCORE,
+            tgt.SOURCE_VALIDATION_SCORE   = src.S_SCORE,
+            tgt.MAPPING_VALIDATION_SCORE  = src.M_SCORE,
+            tgt.CONSISTENCY_SCORE         = src.X_SCORE,
+            tgt.SEMANTIC_VALIDATION_SCORE = src.V_SCORE,
+            tgt.VALIDATION_DETAILS        = src.VALIDATION_DETAILS_JSON,
+            tgt.VALIDATION_FAILED         = src.HARD_GATE_FAILED,
+            tgt.VALIDATION_VERSION        = 'ws2_mapping_v1',
+            tgt.APPROVAL_STATUS           = src.COMPUTED_APPROVAL_STATUS,
+            tgt.NOTES                     = COALESCE(src.HARD_GATE_REASON, 'Scored via ws2_mapping_v1'),
+            tgt.UPDATED_AT                = CURRENT_TIMESTAMP()
     WHEN NOT MATCHED THEN
         INSERT (
             SOURCE_SYSTEM, SOURCE_CODE, SOURCE_BUILDING_NAME, SOURCE_FLOOR_NAME,
             PROPOSED_BUILDING_ID, PROPOSED_FLOOR_ID, MATCH_METHOD,
-            CONFIDENCE_SCORE, APPROVAL_STATUS, NOTES
+            CONFIDENCE_SCORE, SOURCE_VALIDATION_SCORE, MAPPING_VALIDATION_SCORE,
+            CONSISTENCY_SCORE, SEMANTIC_VALIDATION_SCORE, VALIDATION_DETAILS,
+            VALIDATION_FAILED, VALIDATION_VERSION, APPROVAL_STATUS, NOTES
         ) VALUES (
-            src.SOURCE_SYSTEM, src.SOURCE_CODE, src.SOURCE_BUILDING_NAME, src.SOURCE_FLOOR_NAME,
+            src.SOURCE_SYSTEM, src.SOURCE_CODE, src.EFF_BUILDING_NAME, src.EFF_FLOOR_NAME,
             src.PROPOSED_BUILDING_ID, src.PROPOSED_FLOOR_ID, src.MATCH_METHOD,
-            src.CONFIDENCE_SCORE, src.APPROVAL_STATUS, src.NOTES
+            src.FINAL_SCORE, src.S_SCORE, src.M_SCORE,
+            src.X_SCORE, src.V_SCORE, src.VALIDATION_DETAILS_JSON,
+            src.HARD_GATE_FAILED, 'ws2_mapping_v1', src.COMPUTED_APPROVAL_STATUS,
+            COALESCE(src.HARD_GATE_REASON, 'Scored via ws2_mapping_v1')
         );
 
     v_staged := SQLROWCOUNT;
 
-    -- Promote AUTO_APPROVED and APPROVED rows into LOCATION_CROSSWALK
+    -- Append audit snapshot to LOCATION_MAPPING_VALIDATION_HISTORY
+    INSERT INTO WORKPLACE_DEV.REFERENCE.LOCATION_MAPPING_VALIDATION_HISTORY (
+        SOURCE_SYSTEM, SOURCE_CODE, PROPOSED_BUILDING_ID, PROPOSED_FLOOR_ID,
+        SOURCE_VALIDATION_SCORE, MAPPING_VALIDATION_SCORE, CONSISTENCY_SCORE,
+        SEMANTIC_VALIDATION_SCORE, FINAL_CONFIDENCE_SCORE, HARD_GATE_FAILED,
+        APPROVAL_STATUS, VALIDATION_VERSION, VALIDATION_DETAILS
+    )
+    SELECT
+        SOURCE_SYSTEM, SOURCE_CODE, PROPOSED_BUILDING_ID, PROPOSED_FLOOR_ID,
+        S_SCORE, M_SCORE, X_SCORE, V_SCORE, FINAL_SCORE, HARD_GATE_FAILED,
+        COMPUTED_APPROVAL_STATUS, 'ws2_mapping_v1', VALIDATION_DETAILS_JSON
+    FROM WORKPLACE_DEV.REFERENCE._TMP_WS2_SCORED;
+
+    -- Promote only valid AUTO_APPROVED and steward APPROVED candidates to LOCATION_CROSSWALK
     MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS tgt
     USING (
         SELECT
-            SOURCE_SYSTEM,
-            SOURCE_CODE,
-            PROPOSED_FLOOR_ID    AS FLOOR_ID,
-            PROPOSED_BUILDING_ID AS BUILDING_ID,
-            MATCH_METHOD || ' (' || APPROVAL_STATUS || ', conf=' || CONFIDENCE_SCORE::STRING || ')' AS RESOLUTION_RULE
-        FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
-        WHERE APPROVAL_STATUS IN ('AUTO_APPROVED', 'APPROVED')
-          AND PROPOSED_FLOOR_ID IS NOT NULL
-          AND PROPOSED_BUILDING_ID IS NOT NULL
+            s.STAGING_ID,
+            s.SOURCE_SYSTEM,
+            s.SOURCE_CODE,
+            s.PROPOSED_FLOOR_ID    AS FLOOR_ID,
+            s.PROPOSED_BUILDING_ID AS BUILDING_ID,
+            s.CONFIDENCE_SCORE,
+            s.MATCH_METHOD,
+            s.APPROVAL_STATUS,
+            COALESCE(s.VALIDATION_VERSION, 'ws2_mapping_v1') AS VALIDATION_VERSION,
+            s.MATCH_METHOD || ' (' || s.APPROVAL_STATUS || ', conf=' || COALESCE(s.CONFIDENCE_SCORE::STRING, '0') || ')' AS RESOLUTION_RULE
+        FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING AS s
+        INNER JOIN WORKPLACE_DEV.REFERENCE.BUILDINGS AS b
+            ON s.PROPOSED_BUILDING_ID = b.BUILDING_ID AND b.IS_ACTIVE = TRUE
+        INNER JOIN WORKPLACE_DEV.REFERENCE.FLOORS AS f
+            ON s.PROPOSED_FLOOR_ID = f.FLOOR_ID AND f.BUILDING_ID = b.BUILDING_ID AND f.IS_ACTIVE = TRUE
+        WHERE s.APPROVAL_STATUS IN ('AUTO_APPROVED', 'APPROVED')
+          AND (s.APPROVAL_STATUS = 'APPROVED' OR COALESCE(s.VALIDATION_FAILED, FALSE) = FALSE)
     ) AS src
     ON tgt.SOURCE_SYSTEM = src.SOURCE_SYSTEM
-    AND tgt.SOURCE_CODE = src.SOURCE_CODE
+    AND tgt.SOURCE_CODE  = src.SOURCE_CODE
     WHEN MATCHED THEN
         UPDATE SET
-            tgt.FLOOR_ID        = src.FLOOR_ID,
-            tgt.BUILDING_ID     = src.BUILDING_ID,
-            tgt.RESOLUTION_RULE = src.RESOLUTION_RULE,
-            tgt.IS_ACTIVE       = TRUE,
-            tgt.UPDATED_AT      = CURRENT_TIMESTAMP()
+            tgt.FLOOR_ID           = src.FLOOR_ID,
+            tgt.BUILDING_ID        = src.BUILDING_ID,
+            tgt.RESOLUTION_RULE    = src.RESOLUTION_RULE,
+            tgt.CONFIDENCE_SCORE   = src.CONFIDENCE_SCORE,
+            tgt.MATCH_METHOD       = src.MATCH_METHOD,
+            tgt.APPROVAL_STATUS    = src.APPROVAL_STATUS,
+            tgt.STAGING_ID         = src.STAGING_ID,
+            tgt.VALIDATION_VERSION = src.VALIDATION_VERSION,
+            tgt.IS_ACTIVE          = TRUE,
+            tgt.UPDATED_AT         = CURRENT_TIMESTAMP()
     WHEN NOT MATCHED THEN
-        INSERT (SOURCE_SYSTEM, SOURCE_CODE, FLOOR_ID, BUILDING_ID, RESOLUTION_RULE)
-        VALUES (src.SOURCE_SYSTEM, src.SOURCE_CODE, src.FLOOR_ID, src.BUILDING_ID, src.RESOLUTION_RULE);
+        INSERT (
+            SOURCE_SYSTEM, SOURCE_CODE, FLOOR_ID, BUILDING_ID, RESOLUTION_RULE,
+            CONFIDENCE_SCORE, MATCH_METHOD, APPROVAL_STATUS, STAGING_ID, VALIDATION_VERSION
+        ) VALUES (
+            src.SOURCE_SYSTEM, src.SOURCE_CODE, src.FLOOR_ID, src.BUILDING_ID, src.RESOLUTION_RULE,
+            src.CONFIDENCE_SCORE, src.MATCH_METHOD, src.APPROVAL_STATUS, src.STAGING_ID, src.VALIDATION_VERSION
+        );
 
     v_promoted := SQLROWCOUNT;
 
-    SELECT COUNT(*) INTO :v_pending
-    FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
-    WHERE APPROVAL_STATUS = 'PENDING';
+    SELECT
+        COUNT_IF(APPROVAL_STATUS = 'PENDING'),
+        COUNT_IF(COALESCE(VALIDATION_FAILED, FALSE) = TRUE)
+    INTO :v_pending, :v_failed
+    FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING;
+
+    DROP TABLE IF EXISTS WORKPLACE_DEV.REFERENCE._TMP_WS2_SCORED;
 
     RETURN 'SP_DISCOVER_AND_PROPOSE_CROSSWALKS completed. Staged=' || v_staged
-        || ', Promoted=' || v_promoted || ', PendingReview=' || v_pending;
+        || ', Promoted=' || v_promoted
+        || ', PendingReview=' || v_pending
+        || ', HardGateFailed=' || v_failed;
 END;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 3c. Steward Approval / Rejection Procedure for Pending Crosswalk Candidates
+-- 3c. Steward Approval / Rejection Procedure (Validates active parent-child IDs,
+--     requires reason, preserves computed score, and updates active crosswalk)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE(
     P_SOURCE_SYSTEM STRING,
@@ -295,32 +501,70 @@ CREATE OR REPLACE PROCEDURE WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDAT
 )
 RETURNS STRING
 LANGUAGE SQL
-COMMENT = 'WS2: Steward approval workflow for pending crosswalk candidates in LOCATION_CROSSWALK_STAGING.'
+COMMENT = 'WS2: Steward approval workflow validating active canonical building/floor and preserving audit metadata.'
 EXECUTE AS CALLER
 AS
 $$
 DECLARE
-    v_sys      STRING DEFAULT UPPER(TRIM(:P_SOURCE_SYSTEM));
-    v_code     STRING DEFAULT UPPER(TRIM(:P_SOURCE_CODE));
-    v_decision STRING DEFAULT UPPER(TRIM(:P_DECISION));
-    v_bldg     STRING;
-    v_floor    STRING;
+    v_sys        STRING DEFAULT UPPER(TRIM(:P_SOURCE_SYSTEM));
+    v_code       STRING DEFAULT UPPER(TRIM(:P_SOURCE_CODE));
+    v_decision   STRING DEFAULT UPPER(TRIM(:P_DECISION));
+    v_notes      STRING DEFAULT NULLIF(TRIM(COALESCE(:P_NOTES, '')), '');
+    v_bldg       STRING;
+    v_floor      STRING;
+    v_valid_pair NUMBER DEFAULT 0;
+    v_exists_stg NUMBER DEFAULT 0;
+    v_staging_id STRING;
+    v_score      NUMBER(5,2);
+    v_method     STRING;
+    v_ver        STRING;
 BEGIN
     IF (:v_decision NOT IN ('APPROVE', 'REJECT')) THEN
         RETURN 'ERROR: P_DECISION must be APPROVE or REJECT.';
     END IF;
 
+    IF (:v_notes IS NULL) THEN
+        RETURN 'ERROR: A review reason/comment (P_NOTES) is required for steward decisions.';
+    END IF;
+
+    SELECT COUNT(*) INTO :v_exists_stg
+    FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
+    WHERE SOURCE_SYSTEM = :v_sys
+      AND SOURCE_CODE   = :v_code;
+
+    IF (:v_exists_stg = 0) THEN
+        RETURN 'ERROR: Candidate ' || :v_sys || ' / ' || :v_code || ' not found in LOCATION_CROSSWALK_STAGING.';
+    END IF;
+
     IF (:v_decision = 'APPROVE') THEN
         SELECT
+            STAGING_ID,
             COALESCE(NULLIF(TRIM(:P_BUILDING_ID), ''), PROPOSED_BUILDING_ID),
-            COALESCE(NULLIF(TRIM(:P_FLOOR_ID), ''), PROPOSED_FLOOR_ID)
-        INTO :v_bldg, :v_floor
+            COALESCE(NULLIF(TRIM(:P_FLOOR_ID), ''), PROPOSED_FLOOR_ID),
+            CONFIDENCE_SCORE,
+            MATCH_METHOD,
+            COALESCE(VALIDATION_VERSION, 'ws2_mapping_v1')
+        INTO :v_staging_id, :v_bldg, :v_floor, :v_score, :v_method, :v_ver
         FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
         WHERE SOURCE_SYSTEM = :v_sys
           AND SOURCE_CODE   = :v_code;
 
         IF (:v_bldg IS NULL OR :v_floor IS NULL) THEN
             RETURN 'ERROR: Cannot APPROVE without valid BUILDING_ID and FLOOR_ID.';
+        END IF;
+
+        -- Validate active BUILDING_ID, active FLOOR_ID, and parent-child relationship
+        SELECT COUNT(*) INTO :v_valid_pair
+        FROM WORKPLACE_DEV.REFERENCE.FLOORS AS f
+        INNER JOIN WORKPLACE_DEV.REFERENCE.BUILDINGS AS b
+            ON f.BUILDING_ID = b.BUILDING_ID
+        WHERE f.FLOOR_ID     = :v_floor
+          AND f.BUILDING_ID  = :v_bldg
+          AND f.IS_ACTIVE    = TRUE
+          AND b.IS_ACTIVE    = TRUE;
+
+        IF (:v_valid_pair = 0) THEN
+            RETURN 'ERROR: Invalid or inactive canonical mapping (' || :v_bldg || ' / ' || :v_floor || ' do not form an active parent-child pair).';
         END IF;
 
         UPDATE WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
@@ -330,7 +574,7 @@ BEGIN
             APPROVAL_STATUS      = 'APPROVED',
             REVIEWED_BY          = UPPER(TRIM(CURRENT_USER())),
             REVIEWED_AT          = CURRENT_TIMESTAMP(),
-            NOTES                = COALESCE(:P_NOTES, 'Approved by steward'),
+            NOTES                = :v_notes,
             UPDATED_AT           = CURRENT_TIMESTAMP()
         WHERE SOURCE_SYSTEM = :v_sys
           AND SOURCE_CODE   = :v_code;
@@ -338,39 +582,57 @@ BEGIN
         MERGE INTO WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS tgt
         USING (
             SELECT
-                :v_sys   AS SOURCE_SYSTEM,
-                :v_code  AS SOURCE_CODE,
-                :v_floor AS FLOOR_ID,
-                :v_bldg  AS BUILDING_ID,
-                'STEWARD_APPROVED by ' || UPPER(TRIM(CURRENT_USER())) AS RESOLUTION_RULE
+                :v_sys        AS SOURCE_SYSTEM,
+                :v_code       AS SOURCE_CODE,
+                :v_floor      AS FLOOR_ID,
+                :v_bldg       AS BUILDING_ID,
+                :v_score      AS CONFIDENCE_SCORE,
+                COALESCE(:v_method, 'STEWARD_APPROVED') AS MATCH_METHOD,
+                'APPROVED'    AS APPROVAL_STATUS,
+                :v_staging_id AS STAGING_ID,
+                :v_ver        AS VALIDATION_VERSION,
+                'STEWARD_APPROVED by ' || UPPER(TRIM(CURRENT_USER())) || ' (conf=' || COALESCE(:v_score::STRING, '0') || ')' AS RESOLUTION_RULE
         ) AS src
         ON tgt.SOURCE_SYSTEM = src.SOURCE_SYSTEM
-        AND tgt.SOURCE_CODE = src.SOURCE_CODE
+        AND tgt.SOURCE_CODE  = src.SOURCE_CODE
         WHEN MATCHED THEN
             UPDATE SET
-                tgt.FLOOR_ID        = src.FLOOR_ID,
-                tgt.BUILDING_ID     = src.BUILDING_ID,
-                tgt.RESOLUTION_RULE = src.RESOLUTION_RULE,
-                tgt.IS_ACTIVE       = TRUE,
-                tgt.UPDATED_AT      = CURRENT_TIMESTAMP()
+                tgt.FLOOR_ID           = src.FLOOR_ID,
+                tgt.BUILDING_ID        = src.BUILDING_ID,
+                tgt.RESOLUTION_RULE    = src.RESOLUTION_RULE,
+                tgt.CONFIDENCE_SCORE   = src.CONFIDENCE_SCORE,
+                tgt.MATCH_METHOD       = src.MATCH_METHOD,
+                tgt.APPROVAL_STATUS    = src.APPROVAL_STATUS,
+                tgt.STAGING_ID         = src.STAGING_ID,
+                tgt.VALIDATION_VERSION = src.VALIDATION_VERSION,
+                tgt.IS_ACTIVE          = TRUE,
+                tgt.UPDATED_AT         = CURRENT_TIMESTAMP()
         WHEN NOT MATCHED THEN
-            INSERT (SOURCE_SYSTEM, SOURCE_CODE, FLOOR_ID, BUILDING_ID, RESOLUTION_RULE)
-            VALUES (src.SOURCE_SYSTEM, src.SOURCE_CODE, src.FLOOR_ID, src.BUILDING_ID, src.RESOLUTION_RULE);
+            INSERT (
+                SOURCE_SYSTEM, SOURCE_CODE, FLOOR_ID, BUILDING_ID, RESOLUTION_RULE,
+                CONFIDENCE_SCORE, MATCH_METHOD, APPROVAL_STATUS, STAGING_ID, VALIDATION_VERSION
+            ) VALUES (
+                src.SOURCE_SYSTEM, src.SOURCE_CODE, src.FLOOR_ID, src.BUILDING_ID, src.RESOLUTION_RULE,
+                src.CONFIDENCE_SCORE, src.MATCH_METHOD, src.APPROVAL_STATUS, src.STAGING_ID, src.VALIDATION_VERSION
+            );
 
-        RETURN 'APPROVED: ' || :v_sys || ' / ' || :v_code || ' -> ' || :v_floor;
+        RETURN 'APPROVED: ' || :v_sys || ' / ' || :v_code || ' -> ' || :v_bldg || ' / ' || :v_floor;
     ELSE
         UPDATE WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK_STAGING
         SET
             APPROVAL_STATUS = 'REJECTED',
             REVIEWED_BY     = UPPER(TRIM(CURRENT_USER())),
             REVIEWED_AT     = CURRENT_TIMESTAMP(),
-            NOTES           = COALESCE(:P_NOTES, 'Rejected by steward'),
+            NOTES           = :v_notes,
             UPDATED_AT      = CURRENT_TIMESTAMP()
         WHERE SOURCE_SYSTEM = :v_sys
           AND SOURCE_CODE   = :v_code;
 
         UPDATE WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK
-        SET IS_ACTIVE = FALSE, UPDATED_AT = CURRENT_TIMESTAMP()
+        SET
+            IS_ACTIVE       = FALSE,
+            APPROVAL_STATUS = 'REJECTED',
+            UPDATED_AT      = CURRENT_TIMESTAMP()
         WHERE SOURCE_SYSTEM = :v_sys
           AND SOURCE_CODE   = :v_code;
 
@@ -379,7 +641,7 @@ BEGIN
 END;
 $$;
 
--- Run initial dynamic discovery & auto-approval against live WS3 data
+-- Run initial dynamic discovery & 4-checkpoint scoring against live WS3 data
 CALL WORKPLACE_DEV.REFERENCE.SP_DISCOVER_AND_PROPOSE_CROSSWALKS(90);
 
 -- ----------------------------------------------------------------------------

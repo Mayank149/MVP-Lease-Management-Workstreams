@@ -19,5 +19,7 @@ Thumbs.db
 
 # Local runner script (kept local, never pushed)
 run.sh
-__pycache__/
 *.pyc
+
+# Local design/reference docs (do not push)
+ws2_semantics/docs/WS2_Confidence_Scoring_and_Human_Approval_Design.docx
