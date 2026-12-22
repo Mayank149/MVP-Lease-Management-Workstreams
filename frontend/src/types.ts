@@ -146,13 +146,82 @@ export interface MetricsResponse {
   role: string;
 }
 
+export interface LineageColumnItem {
+  name: string;
+  type?: string;
+  expression?: string;
+  is_derived?: boolean;
+}
+
+export interface LineageTableNode {
+  id?: string;
+  name?: string;
+  resolved_name?: string;
+  aliases?: string[];
+  object_type?: string;
+  snowflake_object_type?: string;
+  usage?: string[];
+  columns?: string[];
+  column_items?: LineageColumnItem[];
+  row_count?: number | null;
+  target_lag?: string | null;
+  base_tables?: string[];
+  upstream_objects?: string[];
+  relationships?: string[];
+  join_conditions?: string[];
+}
+
+export interface LineageTransformNode {
+  id?: string;
+  kind?: string;
+  items?: string[];
+}
+
+export interface LineageIntermediateNode {
+  id?: string;
+  name?: string;
+  kind?: string;
+  source_tables?: string[];
+  operations?: string[];
+  columns?: string[];
+  column_items?: LineageColumnItem[];
+}
+
+export interface LineageEdge {
+  from: string;
+  to: string;
+}
+
+export interface LineageColumnEntry {
+  output_col: string;
+  expression?: string;
+  is_derived?: boolean;
+  data_type?: string;
+  sources?: Array<{ table_id: string; table_name: string; column: string }>;
+  intermediates?: Array<{ table_id: string; table_name?: string; column: string }>;
+}
+
+export interface LineageOutputNode {
+  id?: string;
+  kind?: string;
+  label?: string;
+  operation?: string;
+  columns?: string[];
+  column_items?: LineageColumnItem[];
+}
+
 export interface LineageResponse {
   sql?: string;
   statement_type?: string;
-  tables?: Array<Record<string, unknown>>;
-  columns?: Array<Record<string, unknown>>;
-  semantic_views?: Array<Record<string, unknown>>;
-  joins?: Array<Record<string, unknown>>;
+  snowflake_verified?: boolean;
+  source_tables?: LineageTableNode[];
+  intermediate_tables?: LineageIntermediateNode[];
+  transformations?: LineageTransformNode[];
+  edges?: LineageEdge[];
+  column_lineage?: LineageColumnEntry[];
+  output?: LineageOutputNode;
+  ctes?: string[];
+  joins?: Array<{ join_type?: string; table?: string; condition?: string } | string>;
   filters?: string[];
   snowflake_notes?: string[];
   [key: string]: unknown;
