@@ -25,19 +25,26 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ---
 
-## Quick Start: Run the Local Web Assistant
+## Quick Start: Run the App (Single Command)
 
-1. **Install Python dependencies:**
+1. **Install Python dependencies (first time only):**
    ```powershell
    pip install -r .\requirements.txt
    ```
 2. **Configure `ws4_agents_search/.env`:**
    Set `SNOWFLAKE_ACCOUNT`, default/per-role Snowflake credentials (`WS1`–`WS5`, `LEADERSHIP_APAC`, `LEGAL`, `FINANCE`), `GEMINI_API_KEY`, and optional `GROQ_API_KEY`.
-3. **Start the FastAPI Web UI:**
+3. **Build the React UI & start the server with one command:**
    ```powershell
-   python .\ws4_agents_search\scripts\web_trial_agent.py
+   python .\run_app.py
    ```
+   *(Automatically runs `npm install` and `npm run build` in `frontend/` on first run, then launches FastAPI serving both `/api/*` and the React UI. Pass `--rebuild` after editing `frontend/src/`.)*
 4. **Open in browser:** `http://127.0.0.1:8000`
+
+### UI Project Structure (`frontend/`)
+- `frontend/src/App.tsx` — Top-level state, streaming orchestration, governance drawers, and modals
+- `frontend/src/api.ts` — Typed FastAPI client (including NDJSON `/api/ask/stream` & `/api/lineage`)
+- `frontend/src/components/` — Modular components (`Sidebar`, `TopBar`, `ChatMessage`, `MarkdownRenderer`, `ProgressStepper`, `Composer`, `AuditDrawer`, `FeedbackDrawer`, `DetailModal`, `MetricsModal`, `LineageModal`)
+- `ws4_agents_search/scripts/web_trial_agent.py` — Pure FastAPI backend serving API routes and `frontend/dist/`
 
 ---
 
