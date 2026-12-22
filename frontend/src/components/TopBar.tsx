@@ -10,7 +10,7 @@ interface TopBarProps {
 
 export function TopBar({ threadId, activeRole, health, healthError }: TopBarProps) {
   return (
-    <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-4">
+    <header className="relative z-10 h-14 shrink-0 bg-white/85 backdrop-blur-md border-b border-slate-200/90 px-5 flex items-center justify-between gap-4">
       <div className="flex items-center gap-3 min-w-0">
         <h1 className="text-[15px] font-semibold text-slate-900 truncate">
           Lease Management Assistant

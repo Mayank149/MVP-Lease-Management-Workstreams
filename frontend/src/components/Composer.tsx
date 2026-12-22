@@ -30,10 +30,10 @@ export function Composer({ onSend, disabled, activeRole }: ComposerProps) {
   };
 
   return (
-    <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-3.5">
+    <div className="relative z-10 shrink-0 border-t border-slate-200/90 bg-white/85 backdrop-blur-md px-5 py-3.5">
       <form
         onSubmit={handleSubmit}
-        className="max-w-4xl mx-auto flex items-end gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100 transition-all"
+        className="max-w-4xl mx-auto flex items-end gap-2.5 bg-white/95 border border-slate-200 rounded-xl px-3 py-2 shadow-sm focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100 transition-all"
       >
         <textarea
           rows={1}

@@ -11,6 +11,7 @@ import {
   submitFeedback,
 } from "./api";
 import { AuditDrawer } from "./components/AuditDrawer";
+import { ArchitecturalBackdrop } from "./components/ArchitecturalBackdrop";
 import { ChatMessage } from "./components/ChatMessage";
 import { Composer } from "./components/Composer";
 import { DetailModal } from "./components/DetailModal";
@@ -322,7 +323,9 @@ export default function App() {
         disabled={isSending}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-gradient-to-b from-slate-50 via-[#F8FAFC] to-sky-50/45">
+        <ArchitecturalBackdrop />
+
         <TopBar
           threadId={threadId}
           activeRole={activeRole}
@@ -331,22 +334,26 @@ export default function App() {
         />
 
         {/* Chat Stream */}
-        <main className="flex-1 overflow-y-auto clean-scroll px-5 py-6">
+        <main className="relative z-10 flex-1 overflow-y-auto clean-scroll px-5 py-6">
           <div className="max-w-4xl mx-auto flex flex-col items-center gap-4">
             {messages.length === 0 && !isSending ? (
               <div className="w-full py-10 space-y-6">
-                <div className="text-center max-w-2xl mx-auto space-y-2.5">
-                  <div className="w-12 h-12 rounded-2xl bg-brand-50 border border-brand-100 mx-auto flex items-center justify-center">
+                <div className="text-center max-w-2xl mx-auto space-y-3">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/85 backdrop-blur-sm border border-slate-200/90 shadow-sm text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
+                    <Building2 className="w-3.5 h-3.5 text-brand-600" />
+                    Workplace &amp; Lease Context Layer
+                  </div>
+                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-50 to-white border border-brand-100 shadow-sm mx-auto flex items-center justify-center">
                     <Sparkles className="w-6 h-6 text-brand-600" />
                   </div>
                   <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
                     Lease Management Intelligence
                   </h2>
-                  <p className="text-sm text-slate-500 leading-relaxed">
+                  <p className="text-sm text-slate-600 leading-relaxed">
                     Ask natural-language questions across occupancy utilisation,
                     commercial leases, rent schedules, and clause documents.
                     Every query executes inside Snowflake under{" "}
-                    <span className="font-mono text-slate-700 font-medium">
+                    <span className="font-mono text-slate-800 font-medium bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/80">
                       {activeRole}
                     </span>
                     .
@@ -355,32 +362,38 @@ export default function App() {
 
                 {/* 3 Feature Pillars */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
-                    <Database className="w-4 h-4 text-brand-600 mb-2" />
+                  <div className="rounded-xl bg-white/75 backdrop-blur-md border border-slate-200/80 p-4 shadow-sm hover:bg-white/90 hover:shadow-md hover:border-brand-200 transition-all">
+                    <div className="w-8 h-8 rounded-lg bg-brand-50 border border-brand-100 flex items-center justify-center mb-2.5">
+                      <Database className="w-4 h-4 text-brand-600" />
+                    </div>
                     <div className="text-[13px] font-semibold text-slate-900">
                       Semantic SQL Layer
                     </div>
-                    <div className="text-xs text-slate-500 mt-1">
+                    <div className="text-xs text-slate-500 mt-1 leading-relaxed">
                       Standardized metrics from SV_UTILISATION, SV_LEASING, and
                       SV_WORKPLACE with live freshness.
                     </div>
                   </div>
-                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
-                    <Building2 className="w-4 h-4 text-brand-600 mb-2" />
+                  <div className="rounded-xl bg-white/75 backdrop-blur-md border border-slate-200/80 p-4 shadow-sm hover:bg-white/90 hover:shadow-md hover:border-brand-200 transition-all">
+                    <div className="w-8 h-8 rounded-lg bg-brand-50 border border-brand-100 flex items-center justify-center mb-2.5">
+                      <Building2 className="w-4 h-4 text-brand-600" />
+                    </div>
                     <div className="text-[13px] font-semibold text-slate-900">
                       Governed Lease Search
                     </div>
-                    <div className="text-xs text-slate-500 mt-1">
+                    <div className="text-xs text-slate-500 mt-1 leading-relaxed">
                       Clause retrieval respects Row Access Policies and
                       LEGAL_ASSIGNMENT per user identity.
                     </div>
                   </div>
-                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
-                    <ShieldCheck className="w-4 h-4 text-brand-600 mb-2" />
+                  <div className="rounded-xl bg-white/75 backdrop-blur-md border border-slate-200/80 p-4 shadow-sm hover:bg-white/90 hover:shadow-md hover:border-brand-200 transition-all">
+                    <div className="w-8 h-8 rounded-lg bg-brand-50 border border-brand-100 flex items-center justify-center mb-2.5">
+                      <ShieldCheck className="w-4 h-4 text-brand-600" />
+                    </div>
                     <div className="text-[13px] font-semibold text-slate-900">
                       Auditable &amp; Measured
                     </div>
-                    <div className="text-xs text-slate-500 mt-1">
+                    <div className="text-xs text-slate-500 mt-1 leading-relaxed">
                       Every answer logs SQL query IDs, provider/model, feedback,
                       and 30-case evaluation accuracy.
                     </div>
@@ -394,7 +407,7 @@ export default function App() {
                       key={p.label}
                       type="button"
                       onClick={() => handleSend(p.prompt)}
-                      className="text-left rounded-xl bg-white border border-slate-200 hover:border-brand-500 hover:shadow-sm px-4 py-3 transition-all"
+                      className="text-left rounded-xl bg-white/75 backdrop-blur-md border border-slate-200/80 hover:bg-white/95 hover:border-brand-500 hover:shadow-md hover:-translate-y-0.5 px-4 py-3 transition-all"
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="text-[13px] font-semibold text-slate-900">

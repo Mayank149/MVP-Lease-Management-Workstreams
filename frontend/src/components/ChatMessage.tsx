@@ -71,7 +71,7 @@ export function ChatMessage({
 
   return (
     <div className="w-full max-w-4xl flex justify-start">
-      <div className="w-full rounded-2xl rounded-tl-sm bg-white border border-slate-200 shadow-sm px-5 py-4">
+      <div className="w-full rounded-2xl rounded-tl-sm bg-white/95 backdrop-blur-sm border border-slate-200/90 shadow-sm px-5 py-4">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 mb-2.5 pb-2 border-b border-slate-100">
           <div className="flex items-center gap-2">
