@@ -1,4 +1,4 @@
-# Snowflake Context Layer MVP
+# Lease Management — Snowflake Context Layer MVP
 
 ## 30-Second Executive Summary
 
@@ -7,7 +7,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 **Key Capabilities Demonstrated:**
 - Natural-language analytical queries backed by governed SQL (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`).
 - Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) enforced identically on SQL and Cortex Search.
-- Live data freshness exposure, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers (restricted to `GUNA` and `MAYANK`), and repeatable security/accuracy evaluation.
+- Live data freshness exposure with single human-readable status & age badges (e.g. `MIXED_FRESHNESS (8d old)`), interactive column-level SVG SQL Query Lineage, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers (restricted to `GUNA` and `MAYANK`), and repeatable security/accuracy evaluation.
 
 > **Key Documentation:** [Integration Plan PDF](snowflake_context_layer_mvp_integration_plan.pdf) | [Handoff Contract](docs/HANDOFF_CONTRACT.md) | [Next Stage Plan](docs/NEXT_STAGE_PLAN.md) | [Change & Fix History](docs/CHANGELOG.md)
 
@@ -25,29 +25,39 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ---
 
-## Quick Start: Run the Local Web Assistant
+## Quick Start: Run the App (Single Command)
 
-1. **Install Python dependencies:**
+1. **Install Python dependencies (first time only):**
    ```powershell
    pip install -r .\requirements.txt
    ```
 2. **Configure `ws4_agents_search/.env`:**
    Set `SNOWFLAKE_ACCOUNT`, default/per-role Snowflake credentials (`WS1`–`WS5`, `LEADERSHIP_APAC`, `LEGAL`, `FINANCE`), `GEMINI_API_KEY`, and optional `GROQ_API_KEY`.
-3. **Start the FastAPI Web UI:**
+3. **Build the React UI & start the server with one command:**
    ```powershell
-   python .\ws4_agents_search\scripts\web_trial_agent.py
+   python .\run_app.py
    ```
+   *(Automatically runs `npm install` and `npm run build` in `frontend/` on first run, then launches FastAPI serving both `/api/*` and the React UI. Pass `--rebuild` after editing `frontend/src/`.)*
 4. **Open in browser:** `http://127.0.0.1:8000`
+
+### UI Project Structure (`frontend/`)
+- `frontend/src/App.tsx` — Top-level state, streaming orchestration, governance drawers, and modals
+- `frontend/src/api.ts` — Typed FastAPI client (including NDJSON `/api/ask/stream` & `/api/lineage`)
+- `frontend/src/components/` — Modular components (`Sidebar`, `TopBar`, `ChatMessage`, `MarkdownRenderer`, `ProgressStepper`, `Composer`, `AuditDrawer`, `FeedbackDrawer`, `DetailModal`, `MetricsModal`, `LineageModal`)
+- `ws4_agents_search/scripts/web_trial_agent.py` — Pure FastAPI backend serving API routes and `frontend/dist/`
 
 ---
 
 ## Interface Screenshots
 
-### Role Selector, Semantic Layer Header & Suggested Prompts
-![Northstar Workplace and Lease Context Assistant Home](docs/images/ui_home_role_selector.png)
+### Home Screen, Role Selector & Quick Demo Cases
+![Lease Management Assistant Home](docs/images/lease_management_home.png)
 
-### Structured Lease Clause Response, Data Freshness & Governance Controls
-![Lease Clause and Data Freshness Response](docs/images/ui_lease_clause_response.png)
+### Governed Lease Clause Response, Data Freshness & Lineage Controls
+![LEASE-5001 Escalation Terms Response](docs/images/lease_management_chat_response.png)
+
+### Interactive Column-Level SQL Query Lineage
+![Interactive SQL Query Lineage](docs/images/lease_management_lineage.png)
 
 ---
 

@@ -1,0 +1,487 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Building2, Database, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  askStream,
+  fetchFeedbacks,
+  fetchHealth,
+  fetchLineage,
+  fetchMetrics,
+  fetchTraces,
+  runEvalBenchmark,
+  submitFeedback,
+} from "./api";
+import { AuditDrawer } from "./components/AuditDrawer";
+import { ChatMessage } from "./components/ChatMessage";
+import { Composer } from "./components/Composer";
+import { DetailModal } from "./components/DetailModal";
+import { FeedbackDrawer } from "./components/FeedbackDrawer";
+import { LineageModal } from "./components/LineageModal";
+import { MetricsModal } from "./components/MetricsModal";
+import { ProgressStepper } from "./components/ProgressStepper";
+import { DEMO_PROMPTS, Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
+import type {
+  AuditRecord,
+  ChatMessageItem,
+  HealthResponse,
+  LineageResponse,
+  MetricsResponse,
+  ProgressEvent,
+  SqlExecutionRecord,
+} from "./types";
+
+const DEFAULT_AUDIT_ROLES = new Set([
+  "ROLE_WS1_PLATFORM_ADMIN",
+  "ROLE_WS5_GOVERNANCE",
+]);
+
+export default function App() {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState(false);
+  const [activeRole, setActiveRole] = useState("ROLE_WS4_AGENTS");
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [isSending, setIsSending] = useState(false);
+  const [progressEvents, setProgressEvents] = useState<ProgressEvent[]>([]);
+
+  // Governance drawers & modals (GUNA & MAYANK only)
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [traces, setTraces] = useState<AuditRecord[]>([]);
+  const [feedbacks, setFeedbacks] = useState<AuditRecord[]>([]);
+  const [loadingTraces, setLoadingTraces] = useState(false);
+  const [loadingFeedbacks, setLoadingFeedbacks] = useState(false);
+  const [selectedRecord, setSelectedRecord] = useState<AuditRecord | null>(null);
+
+  // Metrics scorecard modal
+  const [metricsOpen, setMetricsOpen] = useState(false);
+  const [metricsData, setMetricsData] = useState<MetricsResponse | null>(null);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsRunning, setMetricsRunning] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+
+  // SQL Lineage modal
+  const [lineageOpen, setLineageOpen] = useState(false);
+  const [lineageSqlRecs, setLineageSqlRecs] = useState<SqlExecutionRecord[]>([]);
+  const [lineageActiveIndex, setLineageActiveIndex] = useState(0);
+  const [lineageRole, setLineageRole] = useState<string>("ROLE_WS4_AGENTS");
+  const [lineageData, setLineageData] = useState<LineageResponse | null>(null);
+  const [lineageLoading, setLineageLoading] = useState(false);
+  const [lineageError, setLineageError] = useState<string | null>(null);
+
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  const auditAllowedSet = health?.audit_allowed_roles
+    ? new Set(health.audit_allowed_roles)
+    : DEFAULT_AUDIT_ROLES;
+  const canViewGovernance = auditAllowedSet.has(activeRole);
+
+  useEffect(() => {
+    fetchHealth()
+      .then((h) => {
+        setHealth(h);
+        if (h.default_role) setActiveRole(h.default_role);
+      })
+      .catch(() => setHealthError(true));
+  }, []);
+
+  const refreshGovernance = useCallback(async (role: string) => {
+    if (!auditAllowedSet.has(role)) return;
+    setLoadingTraces(true);
+    setLoadingFeedbacks(true);
+    try {
+      const [tr, fb] = await Promise.allSettled([
+        fetchTraces(role),
+        fetchFeedbacks(role),
+      ]);
+      if (tr.status === "fulfilled") setTraces(tr.value);
+      if (fb.status === "fulfilled") setFeedbacks(fb.value);
+    } finally {
+      setLoadingTraces(false);
+      setLoadingFeedbacks(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [health?.audit_allowed_roles]);
+
+  useEffect(() => {
+    if (!canViewGovernance) {
+      setAuditOpen(false);
+      setFeedbackOpen(false);
+      setMetricsOpen(false);
+      setTraces([]);
+      setFeedbacks([]);
+    } else {
+      refreshGovernance(activeRole);
+    }
+  }, [activeRole, canViewGovernance, refreshGovernance]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, progressEvents, isSending]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedRecord(null);
+        setMetricsOpen(false);
+        setLineageOpen(false);
+        setAuditOpen(false);
+        setFeedbackOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const handleSend = async (question: string) => {
+    const trimmed = question.trim();
+    if (!trimmed || isSending) return;
+
+    const userMsg: ChatMessageItem = {
+      id: `u-${Date.now()}`,
+      sender: "user",
+      text: trimmed,
+      role: activeRole,
+      timestamp: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setIsSending(true);
+    setProgressEvents([
+      {
+        type: "progress",
+        stage: "start",
+        message: "Preparing governed Snowflake request...",
+        elapsed_ms: 0,
+      },
+    ]);
+
+    try {
+      const data = await askStream(
+        { question: trimmed, thread_id: threadId, role: activeRole },
+        (ev) => setProgressEvents((prev) => [...prev, ev])
+      );
+      if (data.thread_id) setThreadId(data.thread_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          sender: "assistant",
+          text: data.answer || "(empty response)",
+          role: data.role || activeRole,
+          timestamp: new Date().toISOString(),
+          meta: data,
+        },
+      ]);
+      if (canViewGovernance) refreshGovernance(activeRole);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          sender: "assistant",
+          text: `**Error:** ${detail}`,
+          role: activeRole,
+          timestamp: new Date().toISOString(),
+          meta: {
+            answer_status: "ERROR",
+            answer: detail,
+          },
+        },
+      ]);
+    } finally {
+      setIsSending(false);
+      setProgressEvents([]);
+    }
+  };
+
+  const handleFeedback = async (msg: ChatMessageItem, isPositive: boolean) => {
+    if (!msg.meta?.trace_id) return;
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? { ...m, feedbackGiven: isPositive ? "up" : "down" }
+          : m
+      )
+    );
+    try {
+      await submitFeedback({
+        trace_id: msg.meta.trace_id,
+        thread_id: msg.meta.thread_id,
+        is_positive: isPositive,
+        category: isPositive ? "ACCURACY" : "ISSUE",
+        comment: isPositive ? "UI helpful" : "UI issue reported",
+        role: activeRole,
+      });
+      if (canViewGovernance) refreshGovernance(activeRole);
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, feedbackGiven: null } : m))
+      );
+    }
+  };
+
+  const handleOpenMetrics = async () => {
+    if (!canViewGovernance) return;
+    setMetricsOpen(true);
+    setMetricsLoading(true);
+    setMetricsError(null);
+    try {
+      setMetricsData(await fetchMetrics(activeRole));
+    } catch (err) {
+      setMetricsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMetricsLoading(false);
+    }
+  };
+
+  const handleRunEval = async () => {
+    if (!canViewGovernance) return;
+    setMetricsRunning(true);
+    setMetricsError(null);
+    try {
+      setMetricsData(await runEvalBenchmark(activeRole));
+    } catch (err) {
+      setMetricsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMetricsRunning(false);
+    }
+  };
+
+  const loadLineageForRecord = async (
+    sqlRec: SqlExecutionRecord,
+    role: string
+  ) => {
+    setLineageData(null);
+    setLineageError(null);
+    setLineageLoading(true);
+    try {
+      const res = await fetchLineage({
+        sql: sqlRec.sql,
+        role,
+        columns: sqlRec.columns,
+        row_count: sqlRec.row_count,
+        query_id: sqlRec.query_id,
+      });
+      setLineageData(res);
+    } catch (err) {
+      setLineageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLineageLoading(false);
+    }
+  };
+
+  const handleInspectLineage = async (
+    sqlRecs: SqlExecutionRecord[],
+    role: string
+  ) => {
+    if (!sqlRecs.length) return;
+    setLineageSqlRecs(sqlRecs);
+    setLineageActiveIndex(0);
+    setLineageRole(role);
+    setLineageOpen(true);
+    await loadLineageForRecord(sqlRecs[0], role);
+  };
+
+  const handleSelectLineageIndex = async (index: number) => {
+    setLineageActiveIndex(index);
+    const rec = lineageSqlRecs[index];
+    if (rec) {
+      await loadLineageForRecord(rec, lineageRole);
+    }
+  };
+
+  const handleNewChat = () => {
+    setThreadId(null);
+    setMessages([]);
+    setProgressEvents([]);
+  };
+
+  return (
+    <div className="h-screen w-screen flex bg-slate-50 text-slate-900 overflow-hidden">
+      <Sidebar
+        roles={health?.roles || []}
+        activeRole={activeRole}
+        onRoleChange={setActiveRole}
+        onNewChat={handleNewChat}
+        onSelectPrompt={handleSend}
+        canViewGovernance={canViewGovernance}
+        auditCount={traces.length}
+        feedbackCount={feedbacks.length}
+        onOpenAudit={() => {
+          setFeedbackOpen(false);
+          setAuditOpen(true);
+          refreshGovernance(activeRole);
+        }}
+        onOpenFeedback={() => {
+          setAuditOpen(false);
+          setFeedbackOpen(true);
+          refreshGovernance(activeRole);
+        }}
+        onOpenMetrics={handleOpenMetrics}
+        disabled={isSending}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        <TopBar
+          threadId={threadId}
+          activeRole={activeRole}
+          health={health}
+          healthError={healthError}
+        />
+
+        {/* Chat Stream */}
+        <main className="flex-1 overflow-y-auto clean-scroll px-5 py-6">
+          <div className="max-w-4xl mx-auto flex flex-col items-center gap-4">
+            {messages.length === 0 && !isSending ? (
+              <div className="w-full py-10 space-y-6">
+                <div className="text-center max-w-2xl mx-auto space-y-2.5">
+                  <div className="w-12 h-12 rounded-2xl bg-brand-50 border border-brand-100 mx-auto flex items-center justify-center">
+                    <Sparkles className="w-6 h-6 text-brand-600" />
+                  </div>
+                  <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
+                    Lease Management Intelligence
+                  </h2>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    Ask natural-language questions across occupancy utilisation,
+                    commercial leases, rent schedules, and clause documents.
+                    Every query executes inside Snowflake under{" "}
+                    <span className="font-mono text-slate-700 font-medium">
+                      {activeRole}
+                    </span>
+                    .
+                  </p>
+                </div>
+
+                {/* 3 Feature Pillars */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
+                    <Database className="w-4 h-4 text-brand-600 mb-2" />
+                    <div className="text-[13px] font-semibold text-slate-900">
+                      Semantic SQL Layer
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      Standardized metrics from SV_UTILISATION, SV_LEASING, and
+                      SV_WORKPLACE with live freshness.
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
+                    <Building2 className="w-4 h-4 text-brand-600 mb-2" />
+                    <div className="text-[13px] font-semibold text-slate-900">
+                      Governed Lease Search
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      Clause retrieval respects Row Access Policies and
+                      LEGAL_ASSIGNMENT per user identity.
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
+                    <ShieldCheck className="w-4 h-4 text-brand-600 mb-2" />
+                    <div className="text-[13px] font-semibold text-slate-900">
+                      Auditable &amp; Measured
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      Every answer logs SQL query IDs, provider/model, feedback,
+                      and 30-case evaluation accuracy.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Starter Prompts */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {DEMO_PROMPTS.slice(0, 4).map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => handleSend(p.prompt)}
+                      className="text-left rounded-xl bg-white border border-slate-200 hover:border-brand-500 hover:shadow-sm px-4 py-3 transition-all"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[13px] font-semibold text-slate-900">
+                          {p.label}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded uppercase ${
+                            p.tag === "Security"
+                              ? "bg-amber-50 text-amber-800 border border-amber-200"
+                              : "bg-brand-50 text-brand-700 border border-brand-100"
+                          }`}
+                        >
+                          {p.tag}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 line-clamp-1">
+                        {p.prompt}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((m) => (
+                <ChatMessage
+                  key={m.id}
+                  message={m}
+                  onFeedback={handleFeedback}
+                  onInspectLineage={handleInspectLineage}
+                />
+              ))
+            )}
+
+            {isSending && (
+              <ProgressStepper role={activeRole} events={progressEvents} />
+            )}
+            <div ref={endRef} />
+          </div>
+        </main>
+
+        <Composer
+          onSend={handleSend}
+          disabled={isSending}
+          activeRole={activeRole}
+        />
+      </div>
+
+      {/* Drawers & Modals */}
+      <AuditDrawer
+        open={auditOpen}
+        traces={traces}
+        loading={loadingTraces}
+        onRefresh={() => refreshGovernance(activeRole)}
+        onClose={() => setAuditOpen(false)}
+        onSelect={(rec) => setSelectedRecord(rec)}
+      />
+      <FeedbackDrawer
+        open={feedbackOpen}
+        feedbacks={feedbacks}
+        loading={loadingFeedbacks}
+        onRefresh={() => refreshGovernance(activeRole)}
+        onClose={() => setFeedbackOpen(false)}
+        onSelect={(rec) => setSelectedRecord(rec)}
+      />
+      <DetailModal
+        record={selectedRecord}
+        onClose={() => setSelectedRecord(null)}
+      />
+      <MetricsModal
+        open={metricsOpen}
+        data={metricsData}
+        loading={metricsLoading}
+        running={metricsRunning}
+        error={metricsError}
+        onClose={() => setMetricsOpen(false)}
+        onRunEval={handleRunEval}
+      />
+      <LineageModal
+        open={lineageOpen}
+        sqlRecords={lineageSqlRecs}
+        activeIndex={lineageActiveIndex}
+        onSelectIndex={handleSelectLineageIndex}
+        lineage={lineageData}
+        loading={lineageLoading}
+        error={lineageError}
+        onClose={() => setLineageOpen(false)}
+      />
+    </div>
+  );
+}

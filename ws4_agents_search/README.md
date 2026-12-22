@@ -36,6 +36,7 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 | 5 | [`sql/05_attach_ws2_semantic_views.sql`](sql/05_attach_ws2_semantic_views.sql) | Dynamically attaches WS2 `SV_UTILISATION` / `SV_LEASING` / `SV_WORKPLACE` (safe skip if absent) | `ROLE_WS4_AGENTS` |
 | 6 | [`sql/06_register_snowflake_intelligence.sql`](sql/06_register_snowflake_intelligence.sql) | Adds `WORKPLACE_CONTEXT_AGENT` to `SNOWFLAKE_INTELLIGENCE_OBJECT_DEFAULT` | `ROLE_WS4_AGENTS` |
 | 7 | [`sql/07_ws5_governance_hooks.sql`](sql/07_ws5_governance_hooks.sql) | Exposes `AI.V_WS5_EVALUATION_EVIDENCE` for WS5 governance & evaluation | `ROLE_WS4_AGENTS` |
+| 8 | [`sql/08_memory_retention.sql`](sql/08_memory_retention.sql) | Agent memory retention: `AI.V_AGENT_MEMORY_LIFECYCLE` + `AI.SP_APPLY_AGENT_MEMORY_RETENTION` (dry-run default, optional nightly task) | `ROLE_WS4_AGENTS` |
 | 90 | [`sql/90_test_and_verify_ws4.sql`](sql/90_test_and_verify_ws4.sql) | End-to-end verification (search, freshness, follow-up, refusal, feedback, personas) | `ROLE_WS4_AGENTS` |
 
 ---
@@ -60,17 +61,17 @@ Implements the **Agents and Search** workstream of the Snowflake Context Layer M
 - [`docs/SNOWFLAKE_ISSUES_AND_FIXES.md`](docs/SNOWFLAKE_ISSUES_AND_FIXES.md) — Snowflake troubleshooting & action guide
 - [`scripts/deploy_ws4.ps1`](scripts/deploy_ws4.ps1) & [`scripts/verify_ws4.ps1`](scripts/verify_ws4.ps1) — Dry-run & CLI runners
 - [`scripts/local_trial_agent.py`](scripts/local_trial_agent.py) — Local CLI agent bridge (Gemini primary + fail-fast Groq fallback on `429`/quota with `openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3.8-27b` cascade, mid-turn tool-result preservation, per-query token usage tracking, `SP_GET_DATA_FRESHNESS` `'ALL'` fallback, progress callbacks, deterministic confidence scoring, and Rules 8–9 prompt discipline) executing governed Snowflake tools under `CURRENT_ROLE()` and logging to `AI.AGENT_INTERACTION_TRACES` and `GOVERNANCE.ANSWER_LOG`
-- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — Local FastAPI web chat UI (`http://127.0.0.1:8000`) with NDJSON live progress streaming (`/api/ask/stream`), typing-bar Suggested Prompts dropdown (`#promptSuggestions`), underlined hover citations (`#citeTooltip`), conditional `Semantics:` / `Freshness:` / `LLM:` / `Tokens:` badges, SQL Query Lineage modal (`/api/lineage`), answer confidence footer, per-role Snowflake credential routing (`USE SECONDARY ROLES NONE` for personas), Audit Log & Feedback drawers, and WS5 Model Accuracy Scorecard (`ROLE_WS1_PLATFORM_ADMIN` / `ROLE_WS5_GOVERNANCE`)
+- [`scripts/web_trial_agent.py`](scripts/web_trial_agent.py) — Pure FastAPI backend serving `/health`, `/api/ask`, `/api/ask/stream`, `/api/feedback`, `/api/lineage`, `/api/traces`, `/api/feedbacks`, `/api/metrics`, and the built React UI from `frontend/dist/`
 - [`scripts/sql_lineage.py`](scripts/sql_lineage.py) & [`scripts/test_sql_lineage.py`](scripts/test_sql_lineage.py) — Deterministic SQL lineage parser (tables, CTEs, joins, filters, `SEMANTIC_VIEW(...)`, column-level lineage, write targets) and pytest unit tests powering `/api/lineage`
 
-### Non-Billable Trial Web Chat UI (Optional Local Bridge)
+### Non-Billable Trial Web Chat UI (Single Command)
 On unverified 30-day Snowflake trials where `EMBED_TEXT_768`, `AI_COMPLETE`, and `DATA_AGENT_RUN` (`code 399504`) are disabled:
 ```powershell
-pip install -r .\ws4_agents_search\scripts\requirements_local_agent.txt
+pip install -r .\requirements.txt
 copy .\ws4_agents_search\.env.example .\ws4_agents_search\.env
 # Fill in SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PASSWORD, GEMINI_API_KEY
 # Optional fallback & per-role switching: GROQ_API_KEY, GROQ_MODEL, SNOWFLAKE_USER_<ROLE>
-python .\ws4_agents_search\scripts\web_trial_agent.py
+python .\run_app.py
 ```
 Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\local_trial_agent.py` for CLI mode).
 

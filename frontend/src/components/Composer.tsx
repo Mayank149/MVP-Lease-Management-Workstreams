@@ -1,0 +1,62 @@
+import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowUp } from "lucide-react";
+
+interface ComposerProps {
+  onSend: (question: string) => void;
+  disabled: boolean;
+  activeRole: string;
+}
+
+export function Composer({ onSend, disabled, activeRole }: ComposerProps) {
+  const [value, setValue] = useState("");
+
+  const submit = () => {
+    const trimmed = value.trim();
+    if (!trimmed || disabled) return;
+    onSend(trimmed);
+    setValue("");
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    submit();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  return (
+    <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-3.5">
+      <form
+        onSubmit={handleSubmit}
+        className="max-w-4xl mx-auto flex items-end gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100 transition-all"
+      >
+        <textarea
+          rows={1}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={handleKeyDown}
+          disabled={disabled}
+          placeholder={`Ask about utilisation, rent, lease clauses, or data freshness as ${activeRole}...`}
+          className="flex-1 bg-transparent resize-none text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none py-1.5 max-h-32 leading-relaxed"
+        />
+        <button
+          type="submit"
+          disabled={disabled || !value.trim()}
+          className="w-9 h-9 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white flex items-center justify-center transition-colors shrink-0"
+          aria-label="Send message"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+      </form>
+      <div className="max-w-4xl mx-auto mt-1.5 flex items-center justify-between text-[11px] text-slate-400 px-1">
+        <span>Press Enter to send &middot; Shift + Enter for new line</span>
+        <span>Governed by Snowflake Row Access &amp; Masking Policies</span>
+      </div>
+    </div>
+  );
+}

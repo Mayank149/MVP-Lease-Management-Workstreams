@@ -93,3 +93,16 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Updated `local_trial_agent.py` to fail fast from Gemini `429`/hard-quota errors when Groq fallback is configured, and added `'ALL'` fallback in `data_freshness_check` when a specific filter returns 0 datasets.
    - Restored conditional `Semantics:` badge rendering and removed the artificial `CHECKED` freshness fallback in `web_trial_agent.py`.
    - Synced `ws4_agents_search/README.md`, `ws4_agents_search/docs/AGENT_TOOLS_AND_CONTRACTS.md`, and `ws4_agents_search/docs/SNOWFLAKE_ISSUES_AND_FIXES.md` with `sql_lineage.py`, `test_sql_lineage.py`, FastAPI endpoints, and fail-fast fallback behavior.
+
+---
+
+## 2026-12-22 — Decoupled React + TypeScript Frontend & Single-Command Launcher
+
+1. **New Modular React UI (`frontend/`)**
+   - Migrated the inline HTML/CSS/JS UI out of `web_trial_agent.py` into a structured **Vite + React + TypeScript + Tailwind CSS** project (`frontend/src/components/`).
+   - Applied a crisp executive color theme (porcelain-slate canvas `#F8FAFC`, deep navy sidebar `#0F172A`, Snowflake sky-blue accent `#0284C7`, semantic emerald/amber/rose badges).
+   - Preserved and surfaced all backend capabilities: NDJSON streaming progress stepper, Markdown tables (`react-markdown` + `remark-gfm`), confidence score, human-readable data freshness age, clickable SQL Lineage modal (`/api/lineage`), token/latency badges, role-restricted Audit Log & Feedback drawers (`GUNA` & `MAYANK`), and the 30-case Metrics Scorecard modal with expandable `Show Cases` table.
+2. **Pure FastAPI Backend & Single-Command Launch (`run_app.py`)**
+   - Slimmed `ws4_agents_search/scripts/web_trial_agent.py` to a pure FastAPI backend serving `/api/*` and `frontend/dist/`.
+   - Added root `run_app.py` to auto-install/build `frontend/` if needed and start the server on `http://127.0.0.1:8000`.
+   - Added root `.gitignore` excluding `.env`, `node_modules/`, `frontend/dist/`, and `__pycache__/`.
