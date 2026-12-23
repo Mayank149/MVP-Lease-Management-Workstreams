@@ -9,7 +9,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 - Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) enforced identically on SQL and Cortex Search.
 - Live data freshness exposure with single human-readable status & age badges (e.g. `MIXED_FRESHNESS (8d old)`), interactive column-level SVG SQL Query Lineage, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers (restricted to `GUNA` and `MAYANK`), and repeatable security/accuracy evaluation.
 
-> **Key Documentation:** [Integration Plan PDF](snowflake_context_layer_mvp_integration_plan.pdf) | [Handoff Contract](docs/HANDOFF_CONTRACT.md) | [Next Stage Plan](docs/NEXT_STAGE_PLAN.md) | [Change & Fix History](docs/CHANGELOG.md)
+> **Key Documentation:** [Integration Plan PDF](snowflake_context_layer_mvp_integration_plan.pdf) | [Handoff Contract](docs/HANDOFF_CONTRACT.md) | [Change & Fix History](docs/CHANGELOG.md)
 
 ---
 
@@ -37,13 +37,14 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
    ```powershell
    python .\run_app.py
    ```
-   *(Automatically runs `npm install` on first run and rebuilds `frontend/dist/` whenever any file in `frontend/` is newer than the last build, then launches FastAPI serving both `/api/*` and the React UI. Pass `--rebuild` to force a rebuild.)*
+   *(Automatically runs `npm install` on first run and rebuilds `frontend/dist/` whenever any file in `frontend/` is newer than the last build, then launches FastAPI serving both `/api/*` and the React UI. Pass `--check` for a quick pre-demo readiness check or `--rebuild` to force a rebuild.)*
 4. **Open in browser:** `http://127.0.0.1:8000`
 
 ### UI Project Structure (`frontend/`)
 - `frontend/src/App.tsx` — Top-level state, streaming orchestration, governance drawers, and modals
 - `frontend/src/api.ts` — Typed FastAPI client (including NDJSON `/api/ask/stream` & `/api/lineage`)
-- `frontend/src/components/` — Modular components (`Sidebar` with architectural rail styling, `ArchitecturalBackdrop`, `TopBar`, `ChatMessage`, `MarkdownRenderer`, `ProgressStepper`, `Composer`, `AuditDrawer`, `FeedbackDrawer`, `DetailModal`, `MetricsModal`, `LineageModal`)
+- `frontend/src/components/` — Modular components (`Sidebar` with architectural rail styling, `RoleSelector`, `ArchitecturalBackdrop`, `TopBar`, `ChatMessage`, `MarkdownRenderer`, `ComparisonChart`, `ProgressStepper`, `Composer`, `AuditDrawer`, `FeedbackDrawer`, `DetailModal`, `MetricsModal`, `LineageModal`)
+- `frontend/src/utils/exportCsv.ts` — One-click CSV export for Audit Log, Feedback Log, and Evaluation Cases
 - `ws4_agents_search/scripts/web_trial_agent.py` — Pure FastAPI backend serving API routes and `frontend/dist/`
 
 ---
@@ -132,6 +133,6 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ---
 
-## Next Stage
+## Troubleshooting & Change History
 
-For remaining live verification steps (multi-session persona security tests and M4 demo acceptance), see [docs/NEXT_STAGE_PLAN.md](docs/NEXT_STAGE_PLAN.md).
+For Snowflake issues resolved across workstreams, see [docs/SNOWFLAKE_ISSUES_AND_FIXES.md](docs/SNOWFLAKE_ISSUES_AND_FIXES.md). For the full chronological implementation and fix history, see [docs/CHANGELOG.md](docs/CHANGELOG.md).

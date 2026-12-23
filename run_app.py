@@ -80,11 +80,75 @@ def ensure_frontend_built(rebuild: bool = False) -> None:
         print("[run_app] frontend/dist is up to date.")
 
 
+def run_preflight_check() -> int:
+    """Quick pre-demo environment check without printing any secret values."""
+    print("[check] Lease Management Pre-Demo Check")
+    ok = True
+
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    print(f"  [OK] Python {py_ver}")
+
+    npm_bin = shutil.which("npm")
+    if npm_bin:
+        print(f"  [OK] npm found ({npm_bin})")
+    else:
+        print("  [FAIL] npm not found in PATH")
+        ok = False
+
+    for mod in ("fastapi", "uvicorn", "snowflake.connector", "google.genai", "httpx", "dotenv"):
+        try:
+            __import__(mod)
+            print(f"  [OK] Python package: {mod}")
+        except Exception:
+            print(f"  [FAIL] Missing Python package: {mod}")
+            ok = False
+
+    env_path = ROOT / "ws4_agents_search" / ".env"
+    if env_path.is_file():
+        configured: dict[str, bool] = {}
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            configured[k.strip()] = bool(v.strip())
+        for req_key in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD"):
+            status = "OK" if configured.get(req_key) else "MISSING"
+            print(f"  [{status}] .env key: {req_key}")
+            if status == "MISSING":
+                ok = False
+        has_llm = configured.get("GEMINI_API_KEY") or configured.get("GROQ_API_KEY")
+        print(
+            f"  [{'OK' if has_llm else 'MISSING'}] LLM API keys: "
+            f"GEMINI={'set' if configured.get('GEMINI_API_KEY') else 'unset'}, "
+            f"GROQ={'set' if configured.get('GROQ_API_KEY') else 'unset'}"
+        )
+        if not has_llm:
+            ok = False
+    else:
+        print(f"  [FAIL] Missing {env_path}")
+        ok = False
+
+    if not DIST_INDEX.is_file():
+        print("  [WARN] frontend/dist not built yet (run python run_app.py)")
+    elif _is_frontend_stale():
+        print("  [WARN] frontend/dist is older than frontend/src (will auto-rebuild on launch)")
+    else:
+        print("  [OK] frontend/dist is up to date")
+
+    print(f"[check] Result: {'READY' if ok else 'ISSUES FOUND'}")
+    return 0 if ok else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build & launch the Lease Management App")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuilding frontend/dist before starting")
     parser.add_argument("--skip-build", action="store_true", help="Skip frontend build check")
+    parser.add_argument("--check", action="store_true", help="Run pre-demo environment checks and exit")
     args = parser.parse_args()
+
+    if args.check:
+        raise SystemExit(run_preflight_check())
 
     if not args.skip_build:
         ensure_frontend_built(rebuild=args.rebuild)

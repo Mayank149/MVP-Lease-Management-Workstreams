@@ -120,3 +120,11 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Upgraded `run_app.py` with `_is_frontend_stale()` to automatically rebuild `frontend/dist/` whenever any frontend source/config file is newer than the last build.
    - Added root `AGENTS.md` documenting ongoing branding, rebuild, changelog, screenshot refresh, and secret-hygiene rules.
    - Refreshed all 3 UI screenshots in `docs/images/` and updated `README.md` and `ws4_agents_search/README.md`.
+4. **Maintainability & Demo Polish Batch**
+   - Modularized `ws4_agents_search/scripts/local_trial_agent.py` by extracting `confidence.py`, `token_usage.py`, and `memory_policy.py` with backwards-compatible re-exports (all 58 unit tests pass).
+   - Removed redundant root `changes.md` and dead `docs/NEXT_STAGE_PLAN.md` links from `README.md`.
+   - Added `typecheck` script (`tsc --noEmit`) to `frontend/package.json`.
+   - Built custom frosted-glass `RoleSelector` popover dropdown in `Sidebar.tsx` with tier icons, user/role badges, scope descriptions, and credential-status indicators.
+   - Added one-click **Export CSV** (`frontend/src/utils/exportCsv.ts`) in `AuditDrawer`, `FeedbackDrawer`, and `MetricsModal`.
+   - Added automatic inline **ComparisonChart** horizontal bar charts below Markdown comparison tables (`>= 2` rows with numeric columns).
+   - Added `python run_app.py --check` pre-demo readiness check (verifies Python, npm, required packages, `.env` keys without printing secrets, and frontend build freshness).

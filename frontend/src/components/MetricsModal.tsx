@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
-import { BarChart3, ChevronDown, ChevronUp, Loader2, Play, X } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, Download, Loader2, Play, X } from "lucide-react";
 import type { MetricsResponse } from "../types";
+import { exportRecordsToCsv } from "../utils/exportCsv";
 
 interface MetricsModalProps {
   open: boolean;
@@ -63,6 +64,21 @@ export function MetricsModal({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={cases.length === 0}
+              onClick={() =>
+                exportRecordsToCsv(
+                  `evaluation_cases_${new Date().toISOString().slice(0, 10)}.csv`,
+                  cases as unknown as Array<Record<string, unknown>>
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-xs font-medium text-slate-700"
+              title="Export evaluation cases as CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              CSV
+            </button>
             <button
               type="button"
               onClick={handleToggleCases}

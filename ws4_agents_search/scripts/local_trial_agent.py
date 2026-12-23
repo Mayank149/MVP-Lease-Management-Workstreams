@@ -889,6 +889,20 @@ def _describe_tool_call(name: str, args: dict[str, Any]) -> str:
     return f"Running tool {name}..."
 
 
+from confidence import _compute_confidence_score  # noqa: F401
+from memory_policy import (  # noqa: F401
+    MemoryPolicy,
+    _parse_utc,
+    evaluate_thread_flush,
+    select_memory_turns,
+)
+from token_usage import (  # noqa: F401
+    _add_token_usage,
+    _empty_token_usage,
+    _extract_gemini_usage,
+    _extract_groq_usage,
+)
+
 def _dispatch_tool_call(
     toolbox: SnowflakeAgentToolbox,
     name: str,
@@ -919,139 +933,8 @@ def _dispatch_tool_call(
         return {"error": str(exc)}
 
 
-def _compute_confidence_score(
-    toolbox: SnowflakeAgentToolbox,
-    status: str,
-    freshness_summary: str | None,
-    fallback_used: bool,
-    llm_called_tools: bool,
-) -> tuple[int, str, list[str]]:
-    """Compute a deterministic 0-100 confidence score from actual tool, SQL, and freshness evidence."""
-    reasons: list[str] = []
-
-    if status in {"REFUSED_UNAUTHORIZED", "REFUSED_UNSUPPORTED"}:
-        score = 65
-        if llm_called_tools:
-            score += 20
-            reasons.append("Policy/capability verified via Snowflake tools")
-        else:
-            score += 15
-            reasons.append("Strict domain/privacy boundary enforced")
-        if toolbox.tool_errors == 0:
-            score += 10
-            reasons.append("0 tool errors")
-        else:
-            score -= min(20, toolbox.tool_errors * 10)
-            reasons.append(f"{toolbox.tool_errors} tool error(s)")
-    else:
-        score = 0
-        # 1. Grounded data evidence (0-45)
-        if toolbox.nonempty_sql_rows > 0 or toolbox.nonempty_clause_hits > 0:
-            score += 45
-            parts = []
-            if toolbox.nonempty_sql_rows > 0:
-                parts.append(f"{toolbox.nonempty_sql_rows} SQL row(s)")
-            if toolbox.nonempty_clause_hits > 0:
-                parts.append(f"{toolbox.nonempty_clause_hits} clause match(es)")
-            reasons.append("Grounded in " + " & ".join(parts))
-        elif "RunGovernedSQL" in toolbox.tools_invoked or "LeaseClauseSearch" in toolbox.tools_invoked:
-            score += 25
-            reasons.append("Queried Snowflake cleanly (0 matching rows)")
-        elif llm_called_tools and ("DataFreshnessCheck" in toolbox.tools_invoked or "SupportedCapabilitiesCheck" in toolbox.tools_invoked):
-            score += 40
-            reasons.append("Verified via Snowflake metadata/freshness check")
-        else:
-            score += 10
-            reasons.append("No primary data tool output")
-
-        # 2. Semantic / governed tool layer (0-20)
-        if toolbox.semantic_views_used:
-            score += 20
-            reasons.append(f"Semantic view: {', '.join(sorted(toolbox.semantic_views_used))}")
-        elif "LeaseClauseSearch" in toolbox.tools_invoked or (llm_called_tools and ("DataFreshnessCheck" in toolbox.tools_invoked or "SupportedCapabilitiesCheck" in toolbox.tools_invoked)):
-            score += 15
-            reasons.append("Caller-governed Snowflake procedure")
-        elif "RunGovernedSQL" in toolbox.tools_invoked:
-            score += 10
-            reasons.append("Read-only governed SQL")
-
-        # 3. Freshness verification (0-15)
-        if freshness_summary == "FRESH":
-            score += 15
-            reasons.append("Freshness: FRESH")
-        elif freshness_summary:
-            score += 8
-            reasons.append(f"Freshness: {freshness_summary}")
-
-        # 4. Traceability & execution health (0-20)
-        if toolbox.sql_query_ids:
-            score += 10
-            reasons.append(f"{len(toolbox.sql_query_ids)} Snowflake query ID(s)")
-        if toolbox.tool_errors == 0:
-            score += 10
-            reasons.append("0 tool errors")
-        else:
-            score += max(0, 10 - 5 * toolbox.tool_errors)
-            reasons.append(f"{toolbox.tool_errors} tool error(s)")
-
-        if fallback_used:
-            score -= 5
-            reasons.append("Groq fallback used")
-
-    score = max(0, min(100, int(score)))
-    label = "HIGH" if score >= 85 else ("MEDIUM" if score >= 60 else "LOW")
-    return score, label, reasons
-
-
-def _empty_token_usage() -> dict[str, Any]:
-    return {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "is_estimated": False,
-    }
-
-
-def _add_token_usage(
-    acc: dict[str, Any],
-    prompt_tokens: int,
-    completion_tokens: int,
-    total_tokens: int,
-    is_estimated: bool,
-) -> None:
-    acc["prompt_tokens"] += prompt_tokens
-    acc["completion_tokens"] += completion_tokens
-    acc["total_tokens"] += total_tokens
-    if is_estimated:
-        acc["is_estimated"] = True
-
-
-def _extract_gemini_usage(resp: Any, contents: list[Any], answer_text: str = "") -> tuple[int, int, int, bool]:
-    um = getattr(resp, "usage_metadata", None)
-    if um is not None:
-        p = int(getattr(um, "prompt_token_count", 0) or 0)
-        c = int(getattr(um, "candidates_token_count", 0) or 0)
-        t = int(getattr(um, "total_token_count", 0) or 0)
-        if t > 0 or p > 0 or c > 0:
-            return p, c, (t or (p + c)), False
-    prompt_chars = sum(len(str(item)) for item in contents)
-    p_est = max(1, prompt_chars // 4)
-    c_est = max(1, len(answer_text) // 4) if answer_text else 0
-    return p_est, c_est, p_est + c_est, True
-
-
-def _extract_groq_usage(data: dict[str, Any], messages: list[dict[str, Any]], answer_text: str = "") -> tuple[int, int, int, bool]:
-    u = data.get("usage")
-    if isinstance(u, dict):
-        p = int(u.get("prompt_tokens") or 0)
-        c = int(u.get("completion_tokens") or 0)
-        t = int(u.get("total_tokens") or 0)
-        if t > 0 or p > 0 or c > 0:
-            return p, c, (t or (p + c)), False
-    prompt_chars = sum(len(str(m)) for m in messages)
-    p_est = max(1, prompt_chars // 4)
-    c_est = max(1, len(answer_text) // 4) if answer_text else 0
-    return p_est, c_est, p_est + c_est, True
+# Confidence scoring & token usage helpers live in confidence.py and token_usage.py
+# (re-exported at the top of this module for backwards compatibility).
 
 
 def _call_gemini_with_retry(
@@ -1555,125 +1438,8 @@ def build_irrelevant_question_response(
 #   Persisted memory - AI.AGENT_THREADS / AGENT_INTERACTION_TRACES / AGENT_FEEDBACK in Snowflake; expired and
 #                      purged by sql/08_memory_retention.sql (audit copy stays in GOVERNANCE.ANSWER_LOG).
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
-class MemoryPolicy:
-    """Limits for conversational memory. Every value can be overridden with the WS4_MEMORY_* / WS4_THREAD_* env vars."""
-
-    max_turns: int = 6                # most recent eligible turns replayed to the LLM
-    max_question_chars: int = 1000    # per replayed question
-    max_answer_chars: int = 1500      # per replayed answer
-    max_total_chars: int = 8000       # whole replayed history; oldest turns are dropped first
-    thread_idle_minutes: int = 60     # flush: no activity for this long -> new thread
-    thread_max_turns: int = 30        # flush: thread reached this many turns -> new thread
-    excluded_statuses: frozenset[str] = frozenset({"ERROR", "REFUSED_UNSUPPORTED"})
-
-    @classmethod
-    def from_env(cls) -> "MemoryPolicy":
-        def _int(name: str, default: int) -> int:
-            try:
-                return max(0, int(os.getenv(name, str(default))))
-            except ValueError:
-                return default
-
-        d = cls()
-        excluded = os.getenv("WS4_MEMORY_EXCLUDED_STATUSES")
-        return cls(
-            max_turns=_int("WS4_MEMORY_MAX_TURNS", d.max_turns),
-            max_question_chars=_int("WS4_MEMORY_MAX_QUESTION_CHARS", d.max_question_chars),
-            max_answer_chars=_int("WS4_MEMORY_MAX_ANSWER_CHARS", d.max_answer_chars),
-            max_total_chars=_int("WS4_MEMORY_MAX_TOTAL_CHARS", d.max_total_chars),
-            thread_idle_minutes=_int("WS4_THREAD_IDLE_MINUTES", d.thread_idle_minutes),
-            thread_max_turns=_int("WS4_THREAD_MAX_TURNS", d.thread_max_turns),
-            excluded_statuses=(
-                frozenset(s.strip().upper() for s in excluded.split(",") if s.strip())
-                if excluded is not None
-                else d.excluded_statuses
-            ),
-        )
-
-
-def _parse_utc(value: Any) -> datetime | None:
-    """Parse a Snowflake TIMESTAMP_NTZ (stored as UTC) from thread history JSON."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    text = str(value or "").strip().replace("T", " ").rstrip("Z")
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        try:
-            parsed = datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
-def evaluate_thread_flush(
-    history: Any,
-    current_role: str | None,
-    policy: MemoryPolicy,
-    now: datetime | None = None,
-) -> str | None:
-    """Return why the thread must be flushed (a new thread started), or None to keep it.
-
-    Flush conditions, checked in order:
-      1. ROLE_CHANGED   - the thread was built under a different Snowflake role (its answers reflect that
-                          role's Row Access Policies, so they must not leak into another role's context).
-      2. IDLE_TIMEOUT   - the last turn is older than thread_idle_minutes.
-      3. MAX_TURNS      - the thread already holds thread_max_turns turns.
-    Explicit resets (UI "New Chat", CLI "/new") simply send no thread_id.
-    """
-    turns = [t for t in history if isinstance(t, dict)] if isinstance(history, list) else []
-    if not turns:
-        return None
-    last = turns[-1]
-    thread_role = str(last.get("user_role") or "").strip().upper()
-    if current_role and thread_role and thread_role != current_role.strip().upper():
-        return "ROLE_CHANGED"
-    if policy.thread_idle_minutes > 0:
-        last_at = _parse_utc(last.get("created_at_utc"))
-        now_utc = now or datetime.now(timezone.utc)
-        if last_at and (now_utc - last_at).total_seconds() > policy.thread_idle_minutes * 60:
-            return "IDLE_TIMEOUT"
-    if policy.thread_max_turns > 0 and len(turns) >= policy.thread_max_turns:
-        return "MAX_TURNS"
-    return None
-
-
-def select_memory_turns(history: Any, policy: MemoryPolicy) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Apply the retention rules to a thread's turns and return (turns for the LLM, stats).
-
-    Retention rules:
-      - drop turns whose answer_status is in excluded_statuses (errors, off-topic / injection refusals) or
-        whose answer is empty, so failed or hostile exchanges are not replayed;
-      - keep at most max_turns of the most recent remaining turns;
-      - truncate each question/answer to its character cap;
-      - drop the oldest kept turns until the total fits max_total_chars.
-    """
-    turns = [t for t in history if isinstance(t, dict) and t.get("question")] if isinstance(history, list) else []
-    eligible = [
-        t for t in turns
-        if str(t.get("answer_status") or "").upper() not in policy.excluded_statuses
-        and str(t.get("answer") or "").strip()
-    ]
-    recent = eligible[-policy.max_turns:] if policy.max_turns else []
-    kept = [
-        {
-            "question": str(t["question"])[: policy.max_question_chars],
-            "answer": str(t.get("answer") or "")[: policy.max_answer_chars],
-        }
-        for t in recent
-    ]
-    while kept and sum(len(t["question"]) + len(t["answer"]) for t in kept) > policy.max_total_chars:
-        kept.pop(0)
-    stats = {
-        "turns_in_thread": len(turns),
-        "turns_excluded": len(turns) - len(eligible),
-        "turns_retained": len(kept),
-        "turns_dropped": len(eligible) - len(kept),
-    }
-    return kept, stats
+# MemoryPolicy, evaluate_thread_flush, and select_memory_turns live in memory_policy.py
+# (re-exported at the top of this module for backwards compatibility).
 
 
 def run_turn(

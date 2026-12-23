@@ -1,5 +1,6 @@
-import { RefreshCw, ThumbsUp, X } from "lucide-react";
+import { Download, RefreshCw, ThumbsUp, X } from "lucide-react";
 import type { AuditRecord } from "../types";
+import { exportRecordsToCsv } from "../utils/exportCsv";
 
 interface FeedbackDrawerProps {
   open: boolean;
@@ -40,6 +41,20 @@ export function FeedbackDrawer({
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={feedbacks.length === 0}
+              onClick={() =>
+                exportRecordsToCsv(
+                  `feedback_log_${new Date().toISOString().slice(0, 10)}.csv`,
+                  feedbacks as Array<Record<string, unknown>>
+                )
+              }
+              className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 transition-colors"
+              title="Export CSV"
+            >
+              <Download className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={onRefresh}

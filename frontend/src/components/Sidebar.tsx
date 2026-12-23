@@ -8,6 +8,7 @@ import {
   ThumbsUp,
 } from "lucide-react";
 import type { RoleInfo } from "../types";
+import { RoleSelector } from "./RoleSelector";
 
 export const DEMO_PROMPTS: Array<{
   label: string;
@@ -105,9 +106,6 @@ export function Sidebar({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
 
-  const workstreamRoles = roles.filter((r) => r.group === "Workstreams");
-  const personaRoles = roles.filter((r) => r.group === "Personas");
-
   const focusIdx = hoveredIdx ?? activeIdx;
 
   return (
@@ -186,35 +184,11 @@ export function Sidebar({
               {canViewGovernance ? "ADMIN" : "SCOPED"}
             </span>
           </div>
-          <select
-            id="sidebar-role-select"
-            value={activeRole}
-            onChange={(e) => onRoleChange(e.target.value)}
-            className="w-full rounded-lg bg-slate-900/80 border border-slate-600/70 hover:border-sky-400/50 text-slate-100 text-[12px] px-2.5 py-2 focus:outline-none focus:border-sky-400 transition-colors cursor-pointer"
-          >
-            {workstreamRoles.length > 0 && (
-              <optgroup label="Workstreams">
-                {workstreamRoles.map((r) => (
-                  <option key={r.role} value={r.role}>
-                    {r.dedicated_configured
-                      ? `${r.label} (${r.configured_user})`
-                      : r.label}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {personaRoles.length > 0 && (
-              <optgroup label="Demo Personas">
-                {personaRoles.map((r) => (
-                  <option key={r.role} value={r.role}>
-                    {r.dedicated_configured
-                      ? `${r.label} (${r.configured_user})`
-                      : r.label}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          <RoleSelector
+            roles={roles}
+            activeRole={activeRole}
+            onChange={onRoleChange}
+          />
         </div>
 
         {/* Governance & Evaluation (Penthouse Control Deck) */}
