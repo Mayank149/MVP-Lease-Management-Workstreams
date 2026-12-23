@@ -20,7 +20,9 @@ export function DetailModal({ record, onClose }: DetailModalProps) {
     ? record.SQL_QUERY_IDS.join("\n")
     : record.SQL_QUERY_IDS || record.PRIMARY_QUERY_ID || "None";
   const fbText =
-    record.FEEDBACK_IS_POSITIVE === true
+    record.FEEDBACK_CATEGORY === "HITL_FLAGGED"
+      ? "FLAGGED (Human-in-the-Loop)"
+      : record.FEEDBACK_IS_POSITIVE === true
       ? "Helpful (Positive)"
       : record.FEEDBACK_IS_POSITIVE === false
       ? "Issue (Negative)"

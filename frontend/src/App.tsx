@@ -171,6 +171,8 @@ export default function App() {
           role: data.role || activeRole,
           timestamp: new Date().toISOString(),
           meta: data,
+          sourceQuestion: trimmed,
+          attempt: data.retry_attempt ?? 1,
         },
       ]);
       if (canViewGovernance) refreshGovernance(activeRole);
@@ -219,6 +221,118 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, feedbackGiven: null } : m))
       );
+    }
+  };
+
+  const handleHitlVerify = async (msg: ChatMessageItem) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? { ...m, hitlState: "verified", feedbackGiven: "up" }
+          : m
+      )
+    );
+    if (!msg.meta?.trace_id) return;
+    try {
+      await submitFeedback({
+        trace_id: msg.meta.trace_id,
+        thread_id: msg.meta.thread_id,
+        is_positive: true,
+        category: "HITL_VERIFIED",
+        comment: `Verified by user on attempt ${msg.attempt ?? 1}/3`,
+        role: activeRole,
+      });
+      if (canViewGovernance) refreshGovernance(activeRole);
+    } catch {
+      // Keep UI state responsive even if optional feedback sync fails
+    }
+  };
+
+  const handleHitlFlag = async (msg: ChatMessageItem) => {
+    const attemptNum = msg.attempt ?? 1;
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? { ...m, hitlState: "flagged", feedbackGiven: "down" }
+          : m
+      )
+    );
+    if (!msg.meta?.trace_id) return;
+    try {
+      await submitFeedback({
+        trace_id: msg.meta.trace_id,
+        thread_id: msg.meta.thread_id,
+        is_positive: false,
+        category: "HITL_FLAGGED",
+        comment: `Flagged for review via HITL on attempt ${attemptNum}/3`,
+        role: activeRole,
+      });
+      if (canViewGovernance) refreshGovernance(activeRole);
+    } catch {
+      // Keep UI state responsive even if optional feedback sync fails
+    }
+  };
+
+  const handleHitlRetry = async (msg: ChatMessageItem) => {
+    if (isSending) return;
+    const origQuestion = msg.sourceQuestion?.trim();
+    if (!origQuestion) return;
+    const nextAttempt = Math.min(3, (msg.attempt ?? 1) + 1);
+
+    setIsSending(true);
+    setProgressEvents([
+      {
+        type: "progress",
+        stage: "hitl_retry",
+        message: `Reprocessing with an alternative approach (attempt ${nextAttempt}/3)...`,
+        elapsed_ms: 0,
+      },
+    ]);
+
+    try {
+      const data = await askStream(
+        {
+          question: origQuestion,
+          thread_id: threadId,
+          role: msg.role || activeRole,
+          retry_attempt: nextAttempt,
+          previous_answer: msg.text,
+        },
+        (ev) => setProgressEvents((prev) => [...prev, ev])
+      );
+      if (data.thread_id) setThreadId(data.thread_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          sender: "assistant",
+          text: data.answer || "(empty response)",
+          role: data.role || msg.role || activeRole,
+          timestamp: new Date().toISOString(),
+          meta: data,
+          sourceQuestion: origQuestion,
+          attempt: nextAttempt,
+        },
+      ]);
+      if (canViewGovernance) refreshGovernance(activeRole);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          sender: "assistant",
+          text: `**Error:** ${detail}`,
+          role: msg.role || activeRole,
+          timestamp: new Date().toISOString(),
+          meta: { answer_status: "ERROR", answer: detail },
+          sourceQuestion: origQuestion,
+          attempt: nextAttempt,
+        },
+      ]);
+    } finally {
+      setIsSending(false);
+      setProgressEvents([]);
     }
   };
 
@@ -437,6 +551,10 @@ export default function App() {
                   message={m}
                   onFeedback={handleFeedback}
                   onInspectLineage={handleInspectLineage}
+                  onHitlVerify={handleHitlVerify}
+                  onHitlRetry={handleHitlRetry}
+                  onHitlFlag={handleHitlFlag}
+                  isBusy={isSending}
                 />
               ))
             )}

@@ -20,7 +20,13 @@ export async function fetchHealth(): Promise<HealthResponse> {
 }
 
 export async function askStream(
-  params: { question: string; thread_id: string | null; role: string },
+  params: {
+    question: string;
+    thread_id: string | null;
+    role: string;
+    retry_attempt?: number;
+    previous_answer?: string | null;
+  },
   onProgress: (ev: ProgressEvent) => void
 ): Promise<AskResponse> {
   const res = await fetch("/api/ask/stream", {

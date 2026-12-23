@@ -2,12 +2,13 @@ import { useState } from "react";
 import { BarChart3 } from "lucide-react";
 
 export interface ParsedChartTable {
-  title?: string;
+  subtitle?: string;
   labels: string[];
   series: Array<{
     name: string;
     values: number[];
     displayValues: string[];
+    isPercentage: boolean;
   }>;
 }
 
@@ -43,7 +44,16 @@ function cleanLabel(raw: string): string {
 
 /**
  * Extract the first Markdown table with >= 2 rows and >= 1 numeric column
- * so portfolio/building comparisons get an executive bar chart alongside the table.
+ * so portfolio/building/floor comparisons get an accurate bar chart.
+ *
+ * Label selection rules:
+ * - Identify all non-numeric (dimension) columns before or among numeric columns.
+ * - If a dimension column has the exact same value on every row (e.g. "Tower A"
+ *   for both Level 7 and Level 8), move it to the chart subtitle instead of
+ *   repeating identical bar labels.
+ * - Join remaining distinct dimension columns with " · " (e.g. "Tower A · Level 7").
+ * - For percentage series (values containing "%" or header mentioning pct/%),
+ *   scale bars against 100% (or max if > 100%) so 32.5% and 41.2% render honestly.
  */
 export function extractChartFromMarkdown(markdown: string): ParsedChartTable | null {
   const lines = markdown.split(/\r?\n/);
@@ -76,23 +86,58 @@ export function extractChartFromMarkdown(markdown: string): ParsedChartTable | n
     }
     if (dataRows.length < 2) continue;
 
-    const labels = dataRows.map((r) => cleanLabel(r[0]));
+    const labelColIndices: number[] = [];
     const series: ParsedChartTable["series"] = [];
 
-    for (let col = 1; col < headers.length; col++) {
+    for (let col = 0; col < headers.length; col++) {
       const parsed = dataRows.map((r) => parseNumericCell(r[col]));
-      if (parsed.every((v) => v !== null)) {
+      if (col > 0 && parsed.every((v) => v !== null)) {
+        const cleanHeader = cleanLabel(headers[col]);
+        const displayValues = dataRows.map((r) => cleanLabel(r[col]));
+        const isPercentage =
+          /%|\bpct\b|\bpercent/i.test(cleanHeader) ||
+          displayValues.every((d) => d.includes("%"));
         series.push({
-          name: cleanLabel(headers[col]),
+          name: cleanHeader,
           values: parsed as number[],
-          displayValues: dataRows.map((r) => cleanLabel(r[col])),
+          displayValues,
+          isPercentage,
         });
+      } else {
+        labelColIndices.push(col);
       }
     }
 
-    if (series.length > 0) {
-      return { labels, series };
+    if (series.length === 0 || labelColIndices.length === 0) continue;
+
+    // Separate constant dimension columns (move to subtitle) from varying ones (use as bar labels)
+    const constantParts: string[] = [];
+    const varyingCols: number[] = [];
+    for (const colIdx of labelColIndices) {
+      const vals = dataRows.map((r) => cleanLabel(r[colIdx]));
+      const uniqueVals = new Set(vals.map((v) => v.toLowerCase()));
+      if (uniqueVals.size <= 1) {
+        if (vals[0]) constantParts.push(vals[0]);
+      } else {
+        varyingCols.push(colIdx);
+      }
     }
+
+    const activeLabelCols =
+      varyingCols.length > 0 ? varyingCols : [labelColIndices[0]];
+    const labels = dataRows.map((r) =>
+      activeLabelCols
+        .map((c) => cleanLabel(r[c]))
+        .filter(Boolean)
+        .join(" · ")
+    );
+
+    const subtitle =
+      varyingCols.length > 0 && constantParts.length > 0
+        ? constantParts.join(" · ")
+        : undefined;
+
+    return { subtitle, labels, series };
   }
   return null;
 }
@@ -104,14 +149,21 @@ interface ComparisonChartProps {
 export function ComparisonChart({ table }: ComparisonChartProps) {
   const [seriesIdx, setSeriesIdx] = useState(0);
   const activeSeries = table.series[seriesIdx] || table.series[0];
-  const maxVal = Math.max(...activeSeries.values.map((v) => Math.abs(v)), 1);
+  const rawMax = Math.max(...activeSeries.values.map((v) => Math.abs(v)), 1);
+  const scaleMax =
+    activeSeries.isPercentage && rawMax <= 100 ? 100 : rawMax;
 
   return (
     <div className="mt-3 rounded-xl border border-slate-200/90 bg-slate-50/75 p-3.5">
       <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
           <BarChart3 className="w-3.5 h-3.5 text-brand-600" />
-          Visual Comparison
+          <span>Visual Comparison</span>
+          {table.subtitle && (
+            <span className="text-slate-400 font-medium normal-case tracking-normal">
+              &middot; {table.subtitle}
+            </span>
+          )}
         </div>
         {table.series.length > 1 && (
           <div className="flex items-center gap-1 flex-wrap">
@@ -136,12 +188,12 @@ export function ComparisonChart({ table }: ComparisonChartProps) {
       <div className="space-y-2">
         {table.labels.map((label, idx) => {
           const val = activeSeries.values[idx];
-          const pct = Math.max(4, Math.round((Math.abs(val) / maxVal) * 100));
+          const pct = Math.max(2, Math.round((Math.abs(val) / scaleMax) * 100));
           const barColor = BAR_COLORS[idx % BAR_COLORS.length];
           return (
             <div
               key={`${label}-${idx}`}
-              className="grid grid-cols-[minmax(90px,160px)_1fr_auto] items-center gap-3 text-xs"
+              className="grid grid-cols-[minmax(90px,190px)_1fr_auto] items-center gap-3 text-xs"
             >
               <span className="truncate font-medium text-slate-700" title={label}>
                 {label}
@@ -159,6 +211,11 @@ export function ComparisonChart({ table }: ComparisonChartProps) {
           );
         })}
       </div>
+      {activeSeries.isPercentage && rawMax <= 100 && (
+        <div className="mt-2 flex justify-end text-[10px] font-mono text-slate-400">
+          <span>Scale: 0% – 100%</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -3,6 +3,8 @@ import {
   Bot,
   CheckCircle2,
   Eye,
+  Flag,
+  RefreshCw,
   ThumbsDown,
   ThumbsUp,
   User,
@@ -14,6 +16,10 @@ interface ChatMessageProps {
   message: ChatMessageItem;
   onFeedback: (msg: ChatMessageItem, isPositive: boolean) => void;
   onInspectLineage: (sqlRecs: SqlExecutionRecord[], role: string) => void;
+  onHitlVerify?: (msg: ChatMessageItem) => void;
+  onHitlRetry?: (msg: ChatMessageItem) => void;
+  onHitlFlag?: (msg: ChatMessageItem) => void;
+  isBusy?: boolean;
 }
 
 function statusClasses(status: string): string {
@@ -44,9 +50,23 @@ export function ChatMessage({
   message,
   onFeedback,
   onInspectLineage,
+  onHitlVerify,
+  onHitlRetry,
+  onHitlFlag,
+  isBusy = false,
 }: ChatMessageProps) {
   const isUser = message.sender === "user";
   const m = message.meta;
+  const attempt = message.attempt ?? m?.retry_attempt ?? 1;
+  const isLowConfidence =
+    Boolean(m) &&
+    m?.answer_status !== "ERROR" &&
+    (m?.confidence_label === "LOW" ||
+      (m?.confidence_score != null && m.confidence_score < 75));
+  const showHitlBanner =
+    isLowConfidence ||
+    message.hitlState === "verified" ||
+    message.hitlState === "flagged";
 
   if (isUser) {
     return (
@@ -116,7 +136,88 @@ export function ChatMessage({
         </div>
 
         {/* Body */}
-        <MarkdownRenderer content={message.text} />
+        <MarkdownRenderer content={message.text} citations={m?.citations || []} />
+
+        {/* Human-in-the-Loop Low-Confidence Review */}
+        {showHitlBanner && (
+          <div className="mt-3.5">
+            {message.hitlState === "verified" ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center gap-2 text-xs text-emerald-800">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  <strong>Verified by you.</strong> Recorded in governance feedback.
+                </span>
+              </div>
+            ) : message.hitlState === "flagged" ? (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-800">
+                <Flag className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <span>Flagged for Review</span>
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
+                      FLAGGED
+                    </span>
+                  </div>
+                  <p className="text-rose-700">
+                    Sorry, it seems there may be a mistake in this response. We have
+                    flagged it for review and our team will look into it.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-amber-50/90 border border-amber-200 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2 text-xs text-amber-900 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-semibold">
+                      Low confidence detected &middot; Attempt {attempt} of 3
+                    </div>
+                    <div className="text-[11.5px] text-amber-800 mt-0.5">
+                      {attempt >= 3
+                        ? "This was the final automatic retry. Confirm if accurate or flag it for team review."
+                        : "Does this answer look right? You can retry with a different approach or flag it for review."}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onHitlVerify?.(message)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 text-[11.5px] font-semibold transition-colors"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Looks Right
+                  </button>
+                  {attempt < 3 && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onHitlRetry?.(message)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-[11.5px] font-semibold transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Try Again ({attempt + 1}/3)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onHitlFlag?.(message)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-semibold disabled:opacity-50 transition-colors ${
+                      attempt >= 3
+                        ? "bg-rose-600 border-rose-600 hover:bg-rose-700 text-white"
+                        : "bg-white border-rose-200 text-rose-700 hover:bg-rose-50"
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    Flag Issue
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Metadata Footer */}
         {m && (

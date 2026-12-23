@@ -93,12 +93,18 @@ export function FeedbackDrawer({
                 <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
                   <span
                     className={`px-1.5 py-0.5 rounded font-semibold border ${
-                      f.FEEDBACK_IS_POSITIVE
+                      f.FEEDBACK_CATEGORY === "HITL_FLAGGED"
+                        ? "bg-rose-600 text-white border-rose-700 uppercase tracking-wide"
+                        : f.FEEDBACK_IS_POSITIVE
                         ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                         : "bg-rose-50 text-rose-700 border-rose-200"
                     }`}
                   >
-                    {f.FEEDBACK_IS_POSITIVE ? "Helpful" : "Issue"}
+                    {f.FEEDBACK_CATEGORY === "HITL_FLAGGED"
+                      ? "FLAGGED"
+                      : f.FEEDBACK_IS_POSITIVE
+                      ? "Helpful"
+                      : "Issue"}
                   </span>
                   <span className="px-1.5 py-0.5 rounded font-mono bg-brand-50 text-brand-700 border border-brand-100">
                     {(f.LLM_PROVIDER || "gemini").toUpperCase()} &middot;{" "}

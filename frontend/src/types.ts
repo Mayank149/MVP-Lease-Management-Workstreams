@@ -55,6 +55,7 @@ export interface AskResponse {
   confidence_score?: number | null;
   confidence_label?: string | null;
   confidence_reasons?: string[];
+  retry_attempt?: number;
   sql_query_ids?: string[];
   sql_queries?: SqlExecutionRecord[];
   latency_ms?: number | null;
@@ -72,6 +73,12 @@ export interface ChatMessageItem {
   timestamp: string;
   meta?: AskResponse;
   feedbackGiven?: "up" | "down" | null;
+  /** Original user question that produced this assistant message (used for HITL retry). */
+  sourceQuestion?: string;
+  /** Current HITL attempt counter (1..3). */
+  attempt?: number;
+  /** Human-in-the-loop resolution state. */
+  hitlState?: "pending" | "verified" | "flagged" | "retrying" | null;
 }
 
 export interface AuditRecord {

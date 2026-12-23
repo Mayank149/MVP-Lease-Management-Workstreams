@@ -15,7 +15,7 @@ Follow these conventions whenever making changes in this repository:
 - After meaningful feature or UI changes, update:
   - `README.md` (and the affected workstream README, e.g., `ws4_agents_search/README.md`)
   - `docs/CHANGELOG.md` with a concise dated entry covering what changed and what was fixed
-- After visual UI changes, capture fresh screenshots in `docs/images/`, **delete any outdated screenshots**, and update image references in `README.md`.
+- **Do NOT automatically capture screenshots after every UI change.** Ask the user before taking fresh screenshots in `docs/images/` (so they can be refreshed once after a batch of changes). When approved, capture fresh screenshots, **delete any outdated screenshots**, and update image references in `README.md`.
 
 ## 4. Security & Git Hygiene
 - Never print, hardcode, or commit secrets from `.env` files (`ws4_agents_search/.env` is gitignored).

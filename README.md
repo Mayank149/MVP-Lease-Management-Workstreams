@@ -5,9 +5,10 @@
 This repository implements an end-to-end **Snowflake Context Layer MVP** for workplace utilisation and commercial lease intelligence inside a single shared Snowflake database (`WORKPLACE_DEV`). Five connected workstreams deliver the full stack — from cost-controlled platform provisioning (`WS1`) and real-time ingestion/document parsing (`WS3`), through canonical reference models and Cortex Analyst semantic views (`WS2`), to a caller-governed assistant with Cortex Search (`WS4`), all protected by Row Access Policies, Dynamic Data Masking, persistent audit/feedback logging, and a 24-case evaluation suite (`WS5`).
 
 **Key Capabilities Demonstrated:**
-- Natural-language analytical queries backed by governed SQL (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`).
-- Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) enforced identically on SQL and Cortex Search.
-- Live data freshness exposure with single human-readable status & age badges (e.g. `MIXED_FRESHNESS (8d old)`), interactive column-level SVG SQL Query Lineage, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers (restricted to `GUNA` and `MAYANK`), and repeatable security/accuracy evaluation.
+- Natural-language analytical queries backed by governed SQL (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) with automatic inline **Visual Comparison** bar charts and Wikipedia-style dotted-underline hover citations.
+- Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) via a custom **RoleSelector** popover enforced identically on SQL and lease clause search.
+- **Human-in-the-Loop (HITL)** low-confidence review workflow: verify (`Looks Right`), retry up to 3 attempts with alternative retrieval strategies, or **Flag Issue** (`HITL_FLAGGED` badge in Audit & Feedback Logs).
+- Live data freshness exposure with single human-readable status & age badges (e.g. `MIXED_FRESHNESS (8d old)`), interactive column-level SVG SQL Query Lineage, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers with **one-click CSV export** (restricted to `GUNA` and `MAYANK`), and repeatable 30-case evaluation.
 
 > **Key Documentation:** [Integration Plan PDF](snowflake_context_layer_mvp_integration_plan.pdf) | [Handoff Contract](docs/HANDOFF_CONTRACT.md) | [Change & Fix History](docs/CHANGELOG.md)
 
@@ -51,11 +52,17 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## Interface Screenshots
 
-### Home Screen, Role Selector & Quick Demo Cases
+### Home Screen, Custom Role Selector & Quick Demo Cases
 ![Lease Management Assistant Home](docs/images/lease_management_home.png)
 
-### Governed Lease Clause Response, Data Freshness & Lineage Controls
+### Governed Lease Clause Response & Dotted-Underline Hover Citations
 ![LEASE-5001 Escalation Terms Response](docs/images/lease_management_chat_response.png)
+
+### Portfolio Comparison Table & Automatic Data Visualization
+![Portfolio Comparison Visual Chart](docs/images/lease_management_chart.png)
+
+### Human-in-the-Loop Low-Confidence Review
+![Low-Confidence HITL Review Bar](docs/images/lease_management_low_confidence.png)
 
 ### Interactive Column-Level SQL Query Lineage
 ![Interactive SQL Query Lineage](docs/images/lease_management_lineage.png)

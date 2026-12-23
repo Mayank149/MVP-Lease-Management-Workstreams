@@ -109,16 +109,19 @@ export function AuditDrawer({
                       {(t.LLM_PROVIDER || "gemini").toUpperCase()} &middot;{" "}
                       {t.LLM_MODEL || "unknown"}
                     </span>
-                    {t.FEEDBACK_IS_POSITIVE === true && (
+                    {t.FEEDBACK_CATEGORY === "HITL_FLAGGED" ? (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white border border-rose-700 font-semibold uppercase tracking-wide">
+                        FLAGGED
+                      </span>
+                    ) : t.FEEDBACK_IS_POSITIVE === true ? (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
                         Helpful
                       </span>
-                    )}
-                    {t.FEEDBACK_IS_POSITIVE === false && (
+                    ) : t.FEEDBACK_IS_POSITIVE === false ? (
                       <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
                         Issue
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <div className="mt-2 text-[11px] text-slate-500 truncate">
                     {t.USER_NAME} ({t.USER_ROLE})

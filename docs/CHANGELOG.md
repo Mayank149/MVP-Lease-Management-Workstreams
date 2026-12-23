@@ -128,3 +128,11 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Added one-click **Export CSV** (`frontend/src/utils/exportCsv.ts`) in `AuditDrawer`, `FeedbackDrawer`, and `MetricsModal`.
    - Added automatic inline **ComparisonChart** horizontal bar charts below Markdown comparison tables (`>= 2` rows with numeric columns).
    - Added `python run_app.py --check` pre-demo readiness check (verifies Python, npm, required packages, `.env` keys without printing secrets, and frontend build freshness).
+5. **Human-in-the-Loop (HITL) Low-Confidence Review & Inline Hover Citations**
+   - Added a HITL review workflow (`ChatMessage.tsx`, `App.tsx`, `web_trial_agent.py`, `local_trial_agent.py`) for low-confidence answers (`confidence_label = LOW` or `confidence_score < 75`): users can mark an answer **Looks Right** (`HITL_VERIFIED`), **Try Again** up to 3 attempts with alternative retrieval strategies (`retry_attempt` 1–3), or **Flag Issue** on any attempt (`HITL_FLAGGED`).
+   - Flagged responses display a polite confirmation to the user and surface a distinct **`FLAGGED`** badge across `AuditDrawer`, `FeedbackDrawer`, and `DetailModal`.
+   - Restored **inline dotted-underline hover citations** in `MarkdownRenderer.tsx` with floating source-evidence popovers and stripped literal `[1]`, `[2]` bracket numbers from rendered prose.
+6. **Comparison Chart Fix & Portal Citation Tooltips**
+   - Fixed `ComparisonChart.tsx` to detect constant vs. varying non-numeric columns (moving shared values like `Tower A` to the subtitle and showing distinct labels like `Level 7` / `Level 8`) and scale percentage metrics honestly out of `0%–100%`.
+   - Upgraded `MarkdownRenderer.tsx` citation popovers to render via `createPortal(..., document.body)` with `position: fixed` (fixing table overflow clipping) and simplified copy to plain-English Wikipedia-style summaries.
+   - Refreshed and expanded `docs/images/` screenshots to include data visualization and low-confidence HITL review views.

@@ -54,6 +54,8 @@ class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=4000)
     thread_id: str | None = None
     role: str | None = None
+    retry_attempt: int = Field(default=1, ge=1, le=3)
+    previous_answer: str | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -190,6 +192,8 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
             req.thread_id or None,
             groq_api_key=groq_key,
             groq_model=groq_model,
+            retry_attempt=req.retry_attempt,
+            previous_answer=req.previous_answer,
             _skip_preflight=True,
         )
         out["role"] = eff_role
@@ -261,6 +265,8 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
                 groq_api_key=groq_key,
                 groq_model=groq_model,
                 on_progress=push_progress,
+                retry_attempt=req.retry_attempt,
+                previous_answer=req.previous_answer,
                 _skip_preflight=True,
             )
             out["role"] = eff_role

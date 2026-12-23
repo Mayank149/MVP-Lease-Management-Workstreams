@@ -1452,6 +1452,8 @@ def run_turn(
     groq_api_key: str | None = None,
     groq_model: str | None = None,
     on_progress: ProgressCallback | None = None,
+    retry_attempt: int = 1,
+    previous_answer: str | None = None,
     _skip_preflight: bool = False,
 ) -> dict[str, Any]:
     """Run one multi-turn grounded question with automatic Groq fallback and log trace to WORKPLACE_DEV.AI."""
@@ -1524,6 +1526,30 @@ def run_turn(
     history, memory_stats = select_memory_turns(thread_history, policy)
     memory.update(memory_stats)
 
+    llm_question = question
+    if retry_attempt > 1:
+        strategy = (
+            "The user marked the previous answer as needing review (attempt 2 of 3). "
+            "Try a DIFFERENT retrieval approach: inspect semantic schema if helpful, use broader separate "
+            "case-insensitive ILIKE filters across SV_WORKPLACE / SV_UTILISATION / SV_LEASING, and also check "
+            "lease_clause_search if document evidence could help."
+            if retry_attempt == 2
+            else (
+                "The user marked the previous two answers as still needing review (final attempt 3 of 3). "
+                "Cross-check ALL relevant sources thoroughly (semantic views, lease_clause_search, and "
+                "data_freshness_check). Clearly state any data gaps, access limits, or missing records honestly "
+                "rather than guessing."
+            )
+        )
+        prev_snippet = (previous_answer or "").strip()[:500]
+        prev_block = f"\nPrevious answer (do not repeat verbatim):\n{prev_snippet}" if prev_snippet else ""
+        llm_question = f"{question}\n\n[HUMAN-IN-THE-LOOP RETRY {retry_attempt}/3]\n{strategy}{prev_block}"
+        _emit_progress(
+            on_progress,
+            "hitl_retry",
+            f"Reprocessing with an alternative strategy (attempt {retry_attempt}/3)...",
+        )
+
     answer_text = ""
     llm_provider = "gemini"
     llm_model = model
@@ -1539,7 +1565,7 @@ def run_turn(
                     client,
                     model,
                     history,
-                    question,
+                    llm_question,
                     toolbox,
                     gathered_tools,
                     on_progress=on_progress,
@@ -1563,7 +1589,7 @@ def run_turn(
                         eff_groq_key,
                         eff_groq_model,
                         history,
-                        question,
+                        llm_question,
                         toolbox,
                         prior_tool_results=gathered_tools or None,
                         on_progress=on_progress,
@@ -1578,7 +1604,7 @@ def run_turn(
                 eff_groq_key,
                 eff_groq_model,
                 history,
-                question,
+                llm_question,
                 toolbox,
                 on_progress=on_progress,
             )
@@ -1727,6 +1753,7 @@ def run_turn(
         "confidence_score": confidence_score,
         "confidence_label": confidence_label,
         "confidence_reasons": confidence_reasons,
+        "retry_attempt": retry_attempt,
         "sql_query_ids": toolbox.sql_query_ids,
         "sql_queries": toolbox.executed_sql_queries,
         "latency_ms": elapsed_ms,
