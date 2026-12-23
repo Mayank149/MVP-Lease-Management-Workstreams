@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, Database, ShieldCheck, Sparkles } from "lucide-react";
 import {
   askStream,
+  fetchDataValidation,
   fetchFeedbacks,
   fetchHealth,
   fetchLineage,
   fetchMetrics,
   fetchTraces,
+  runDataValidationSuite,
   runEvalBenchmark,
   submitFeedback,
 } from "./api";
@@ -14,6 +16,7 @@ import { AuditDrawer } from "./components/AuditDrawer";
 import { ArchitecturalBackdrop } from "./components/ArchitecturalBackdrop";
 import { ChatMessage } from "./components/ChatMessage";
 import { Composer } from "./components/Composer";
+import { DataValidationModal } from "./components/DataValidationModal";
 import { DetailModal } from "./components/DetailModal";
 import { FeedbackDrawer } from "./components/FeedbackDrawer";
 import { LineageModal } from "./components/LineageModal";
@@ -23,6 +26,7 @@ import { DEMO_PROMPTS, Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import type {
   AuditRecord,
+  DataValidationResponse,
   ChatMessageItem,
   HealthResponse,
   LineageResponse,
@@ -60,6 +64,13 @@ export default function App() {
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricsRunning, setMetricsRunning] = useState(false);
   const [metricsError, setMetricsError] = useState<string | null>(null);
+
+  // Data validation modal
+  const [validationOpen, setValidationOpen] = useState(false);
+  const [validationData, setValidationData] = useState<DataValidationResponse | null>(null);
+  const [validationLoading, setValidationLoading] = useState(false);
+  const [validationRunning, setValidationRunning] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   // SQL Lineage modal
   const [lineageOpen, setLineageOpen] = useState(false);
@@ -109,6 +120,7 @@ export default function App() {
       setAuditOpen(false);
       setFeedbackOpen(false);
       setMetricsOpen(false);
+      setValidationOpen(false);
       setTraces([]);
       setFeedbacks([]);
     } else {
@@ -363,6 +375,33 @@ export default function App() {
     }
   };
 
+  const handleOpenValidation = async () => {
+    if (!canViewGovernance) return;
+    setValidationOpen(true);
+    setValidationLoading(true);
+    setValidationError(null);
+    try {
+      setValidationData(await fetchDataValidation(activeRole));
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setValidationLoading(false);
+    }
+  };
+
+  const handleRunValidation = async () => {
+    if (!canViewGovernance) return;
+    setValidationRunning(true);
+    setValidationError(null);
+    try {
+      setValidationData(await runDataValidationSuite(activeRole));
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setValidationRunning(false);
+    }
+  };
+
   const loadLineageForRecord = async (
     sqlRec: SqlExecutionRecord,
     role: string
@@ -434,6 +473,7 @@ export default function App() {
           refreshGovernance(activeRole);
         }}
         onOpenMetrics={handleOpenMetrics}
+        onOpenValidation={handleOpenValidation}
         disabled={isSending}
       />
 
@@ -602,6 +642,15 @@ export default function App() {
         error={metricsError}
         onClose={() => setMetricsOpen(false)}
         onRunEval={handleRunEval}
+      />
+      <DataValidationModal
+        open={validationOpen}
+        data={validationData}
+        loading={validationLoading}
+        running={validationRunning}
+        error={validationError}
+        onClose={() => setValidationOpen(false)}
+        onRunValidation={handleRunValidation}
       />
       <LineageModal
         open={lineageOpen}

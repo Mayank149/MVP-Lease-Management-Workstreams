@@ -1,6 +1,7 @@
 import type {
   AskResponse,
   AuditRecord,
+  DataValidationResponse,
   HealthResponse,
   LineageResponse,
   MetricsResponse,
@@ -124,6 +125,24 @@ export async function runEvalBenchmark(role: string): Promise<MetricsResponse> {
     await fetch(`/api/metrics/run-eval?role=${encodeURIComponent(role)}`, {
       method: "POST",
     })
+  );
+}
+
+export async function fetchDataValidation(role: string): Promise<DataValidationResponse> {
+  return jsonOrThrow<DataValidationResponse>(
+    await fetch(`/api/data-validation?role=${encodeURIComponent(role)}`)
+  );
+}
+
+export async function runDataValidationSuite(
+  role: string,
+  slaMinutes = 1440
+): Promise<DataValidationResponse> {
+  return jsonOrThrow<DataValidationResponse>(
+    await fetch(
+      `/api/data-validation/run?role=${encodeURIComponent(role)}&sla_minutes=${slaMinutes}`,
+      { method: "POST" }
+    )
   );
 }
 

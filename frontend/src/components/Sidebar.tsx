@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   BarChart3,
   Building2,
+  Database,
   KeyRound,
   MessageSquarePlus,
   ShieldCheck,
@@ -86,6 +87,7 @@ interface SidebarProps {
   onOpenAudit: () => void;
   onOpenFeedback: () => void;
   onOpenMetrics: () => void;
+  onOpenValidation: () => void;
   disabled: boolean;
 }
 
@@ -101,6 +103,7 @@ export function Sidebar({
   onOpenAudit,
   onOpenFeedback,
   onOpenMetrics,
+  onOpenValidation,
   disabled,
 }: SidebarProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -238,6 +241,16 @@ export function Sidebar({
                 <BarChart3 className="w-3.5 h-3.5 text-amber-400" />
               </span>
               Metrics Scorecard
+            </button>
+            <button
+              type="button"
+              onClick={onOpenValidation}
+              className="group w-full flex items-center gap-2.5 rounded-lg px-2 py-2 text-[12.5px] text-slate-200 hover:bg-slate-800/75 border border-transparent hover:border-slate-600/60 transition-all"
+            >
+              <span className="w-6 h-6 rounded-full border border-slate-600 group-hover:border-violet-400 group-hover:shadow-[0_0_8px_rgba(167,139,250,0.45)] flex items-center justify-center transition-all">
+                <Database className="w-3.5 h-3.5 text-violet-400" />
+              </span>
+              Data Validation
             </button>
           </div>
         ) : (

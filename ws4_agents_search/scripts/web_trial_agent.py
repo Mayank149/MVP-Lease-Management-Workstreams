@@ -616,6 +616,152 @@ def run_evaluation_benchmark(role: str | None = None) -> dict[str, Any]:
             conn.close()
 
 
+@app.get("/api/data-validation")
+def get_data_validation(role: str | None = None) -> dict[str, Any]:
+    """Return latest upstream/midstream/downstream Data Validation run and RAW quarantine rows."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Data Validation is restricted to WS1 Admin and WS5 Governance.",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        checks: list[dict[str, Any]] = []
+        quarantine: list[dict[str, Any]] = []
+        summary: dict[str, Any] = {}
+
+        with conn.cursor() as cur:
+            cur.execute("USE WAREHOUSE WH_WORKPLACE_ETL_XS")
+            cur.execute(
+                """
+                SELECT RUN_ID, RUN_LABEL, MAX(EXECUTED_AT_UTC) AS LATEST_AT
+                FROM WORKPLACE_DEV.GOVERNANCE.DATA_VALIDATION_LOG
+                GROUP BY RUN_ID, RUN_LABEL
+                ORDER BY LATEST_AT DESC
+                LIMIT 1
+                """
+            )
+            latest = cur.fetchone()
+            if latest:
+                run_id, run_label, latest_at = latest[0], latest[1], str(latest[2])
+                cur.execute(
+                    """
+                    SELECT
+                        LAYER,
+                        CHECK_NAME,
+                        STATUS,
+                        FAILED_COUNT,
+                        DETAILS,
+                        WAREHOUSE_NAME,
+                        EXECUTED_BY_ROLE,
+                        EXECUTED_AT_UTC
+                    FROM WORKPLACE_DEV.GOVERNANCE.DATA_VALIDATION_LOG
+                    WHERE RUN_ID = %s
+                    ORDER BY
+                        CASE LAYER WHEN 'UPSTREAM' THEN 1 WHEN 'MIDSTREAM' THEN 2 ELSE 3 END,
+                        CHECK_NAME
+                    """,
+                    (run_id,),
+                )
+                chk_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    checks.append(
+                        dict(
+                            zip(
+                                chk_cols,
+                                [
+                                    int(v)
+                                    if isinstance(v, (int,)) or str(type(v).__name__) == "Decimal"
+                                    else (str(v) if v is not None else None)
+                                    for v in r
+                                ],
+                            )
+                        )
+                    )
+
+                passed = sum(1 for c in checks if c.get("STATUS") == "PASS")
+                warned = sum(1 for c in checks if c.get("STATUS") == "WARN")
+                failed = sum(1 for c in checks if c.get("STATUS") == "FAIL")
+                overall = "FAIL" if failed > 0 else ("WARN" if warned > 0 else "PASS")
+                summary = {
+                    "run_id": run_id,
+                    "run_label": run_label,
+                    "executed_at_utc": latest_at,
+                    "total_checks": len(checks),
+                    "passed": passed,
+                    "warned": warned,
+                    "failed": failed,
+                    "overall_status": overall,
+                }
+
+            cur.execute(
+                """
+                SELECT
+                    SOURCE_TABLE,
+                    RECORD_KEY,
+                    VALIDATION_ERROR_REASON,
+                    SEVERITY,
+                    INGESTED_AT
+                FROM WORKPLACE_DEV.RAW.V_UPSTREAM_VALIDATION_ERRORS
+                ORDER BY SEVERITY, SOURCE_TABLE, RECORD_KEY
+                LIMIT 50
+                """
+            )
+            q_cols = [d[0] for d in cur.description]
+            for r in cur.fetchall():
+                quarantine.append(dict(zip(q_cols, [str(v) if v is not None else None for v in r])))
+
+        return {
+            "summary": summary,
+            "checks": checks,
+            "quarantine": quarantine,
+            "role": active_role,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.post("/api/data-validation/run")
+def run_data_validation(role: str | None = None, sla_minutes: int = 1440) -> dict[str, Any]:
+    """Execute SP_RUN_DATA_VALIDATION_SUITE on WH_WORKPLACE_ETL_XS and return latest results."""
+    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    if active_role not in AUDIT_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Running Data Validation is restricted to WS1 Admin and WS5 Governance.",
+        )
+
+    conn = None
+    try:
+        conn = connect_snowflake(active_role)
+        with conn.cursor() as cur:
+            cur.execute("USE WAREHOUSE WH_WORKPLACE_ETL_XS")
+            cur.execute(
+                "CALL WORKPLACE_DEV.GOVERNANCE.SP_RUN_DATA_VALIDATION_SUITE(%s, %s)",
+                ("UI_DATA_VALIDATION", sla_minutes),
+            )
+            row = cur.fetchone()
+        run_res = json.loads(row[0]) if row and isinstance(row[0], str) else (row[0] if row else {})
+        payload = get_data_validation(role=active_role)
+        payload["run_result"] = run_res
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 # Serve built React frontend assets from frontend/dist
 if (_FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")

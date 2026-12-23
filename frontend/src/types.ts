@@ -153,6 +153,43 @@ export interface MetricsResponse {
   role: string;
 }
 
+export interface DataValidationSummary {
+  run_id?: string | null;
+  run_label?: string | null;
+  executed_at_utc?: string | null;
+  total_checks?: number;
+  passed?: number;
+  warned?: number;
+  failed?: number;
+  overall_status?: "PASS" | "WARN" | "FAIL" | string;
+}
+
+export interface DataValidationCheck {
+  LAYER: string;
+  CHECK_NAME: string;
+  STATUS: string;
+  FAILED_COUNT: number;
+  DETAILS: string | null;
+  WAREHOUSE_NAME: string | null;
+  EXECUTED_BY_ROLE: string | null;
+  EXECUTED_AT_UTC: string | null;
+}
+
+export interface QuarantineRow {
+  SOURCE_TABLE: string;
+  RECORD_KEY: string;
+  VALIDATION_ERROR_REASON: string;
+  SEVERITY: string;
+  INGESTED_AT: string | null;
+}
+
+export interface DataValidationResponse {
+  summary: DataValidationSummary;
+  checks: DataValidationCheck[];
+  quarantine: QuarantineRow[];
+  role: string;
+}
+
 export interface LineageColumnItem {
   name: string;
   type?: string;
