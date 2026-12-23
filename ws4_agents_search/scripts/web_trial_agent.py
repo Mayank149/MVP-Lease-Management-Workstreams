@@ -1,4 +1,4 @@
-"""WS4/WS5 FastAPI Backend for Northstar Workplace & Lease Context Assistant.
+"""WS4/WS5 FastAPI Backend for Lease Management Assistant.
 
 Serves the governed Snowflake API endpoints (over local_trial_agent.py and
 sql_lineage.py) and the built React frontend from `<repo_root>/frontend/dist`.
@@ -47,7 +47,7 @@ load_dotenv(override=True)
 
 AUDIT_ALLOWED_ROLES = {"ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"}
 
-app = FastAPI(title="Northstar Workplace & Lease Context Assistant")
+app = FastAPI(title="Lease Management Assistant")
 
 
 class AskRequest(BaseModel):

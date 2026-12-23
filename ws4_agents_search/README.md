@@ -73,7 +73,7 @@ copy .\ws4_agents_search\.env.example .\ws4_agents_search\.env
 # Optional fallback & per-role switching: GROQ_API_KEY, GROQ_MODEL, SNOWFLAKE_USER_<ROLE>
 python .\run_app.py
 ```
-Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\local_trial_agent.py` for CLI mode).
+Then open `http://127.0.0.1:8000` (or use `python .\ws4_agents_search\scripts\local_trial_agent.py` for CLI mode). `run_app.py` automatically rebuilds `frontend/dist/` whenever frontend sources change.
 
 ### Quick Local Validation (PowerShell)
 ```powershell

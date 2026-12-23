@@ -106,3 +106,17 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Slimmed `ws4_agents_search/scripts/web_trial_agent.py` to a pure FastAPI backend serving `/api/*` and `frontend/dist/`.
    - Added root `run_app.py` to auto-install/build `frontend/` if needed and start the server on `http://127.0.0.1:8000`.
    - Added root `.gitignore` excluding `.env`, `node_modules/`, `frontend/dist/`, and `__pycache__/`.
+
+---
+
+## 2026-12-23 — Full Rebrand, Architectural Sidebar & Auto-Rebuild Launcher
+
+1. **Completed Lease Management Rebrand**
+   - Removed all remaining `Northstar` references from `run_app.py`, `ws4_agents_search/scripts/web_trial_agent.py`, `ws4_agents_search/scripts/local_trial_agent.py` (refusal message, relevance classifier prompt, system instruction, regex, trace reasons), and `frontend/package.json` / `package-lock.json` (`lease-management-ui`).
+2. **Architectural Skyline & Minimalist Sidebar Polish (`frontend/`)**
+   - Rebuilt `frontend/dist/` to include commit `555eeca`'s `ArchitecturalBackdrop.tsx` skyline and frosted-glass card styling.
+   - Redesigned `frontend/src/components/Sidebar.tsx` with minimalist brushed-slate elevator-shaft styling (guide-rail hairlines, floor-slab ticks, circular illuminated buttons, vertical cable track, and full non-truncated labels) while keeping all copy strictly enterprise-professional (`Active Snowflake Role`, `Governance & Evaluation`, `Quick Demo Cases`).
+3. **Auto-Rebuild Launcher & Repository Conventions (`run_app.py`, `AGENTS.md`)**
+   - Upgraded `run_app.py` with `_is_frontend_stale()` to automatically rebuild `frontend/dist/` whenever any frontend source/config file is newer than the last build.
+   - Added root `AGENTS.md` documenting ongoing branding, rebuild, changelog, screenshot refresh, and secret-hygiene rules.
+   - Refreshed all 3 UI screenshots in `docs/images/` and updated `README.md` and `ws4_agents_search/README.md`.
