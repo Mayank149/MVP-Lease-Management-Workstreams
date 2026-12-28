@@ -992,6 +992,100 @@ export function LineageModal({
               </div>
 
               {/* Actual SQL Query (collapsible) */}
+              {lineage?.ws2_mapping_lineage && (
+                <details open className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                  <summary className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 cursor-pointer text-[11px] font-semibold uppercase tracking-wider text-brand-700 flex items-center justify-between select-none">
+                    <span>
+                      WS2 Mapping Provenance &amp; Confidence ({lineage.ws2_mapping_lineage.validation_version || "ws2_mapping_v1"})
+                    </span>
+                    <span className="text-[10.5px] font-medium text-slate-500">
+                      {lineage.ws2_mapping_lineage.available
+                        ? `${lineage.ws2_mapping_lineage.mappings.length} active mappings`
+                        : lineage.ws2_mapping_lineage.status}
+                    </span>
+                  </summary>
+                  {lineage.ws2_mapping_lineage.available && lineage.ws2_mapping_lineage.mappings.length > 0 ? (
+                    <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {lineage.ws2_mapping_lineage.mappings.slice(0, 12).map((m) => {
+                        const needsSteward =
+                          (m.confidence_score != null && m.confidence_score < 90) ||
+                          m.approval_status === "PENDING_REVIEW";
+                        const baseScore = m.confidence_score ?? 0;
+                        const s = m.source_validation_score ?? baseScore;
+                        const mm = m.mapping_validation_score ?? baseScore;
+                        const x = m.consistency_score ?? baseScore;
+                        const v = m.semantic_validation_score ?? baseScore;
+                        return (
+                        <div
+                          key={`${m.source_system}::${m.source_code}`}
+                          className={`rounded-lg border p-2.5 text-xs space-y-1 ${
+                            needsSteward
+                              ? "border-amber-300 bg-amber-50/50"
+                              : "border-slate-200 bg-slate-50"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-slate-800">
+                              {m.source_system} / {m.source_code} &rarr; {m.building_id} / {m.floor_id}
+                            </span>
+                            <div className="relative group inline-block">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-help ${
+                                  needsSteward
+                                    ? "bg-amber-100 text-amber-800 border-amber-300"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {m.approval_status} ({m.confidence_score != null ? m.confidence_score.toFixed(2) : "N/A"})
+                              </span>
+                              <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-30 w-64 rounded-lg bg-slate-900 text-slate-100 p-2.5 shadow-xl text-[11px] space-y-1">
+                                <div className="font-semibold text-emerald-300">
+                                  Confidence Formula (ws2_mapping_v1)
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>S (Source, 20%):</span>
+                                  <span className="font-mono">0.20 × {s} = {(0.2 * s).toFixed(1)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>M (Match, 35%):</span>
+                                  <span className="font-mono">0.35 × {mm} = {(0.35 * mm).toFixed(1)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>X (Cross-src, 25%):</span>
+                                  <span className="font-mono">0.25 × {x} = {(0.25 * x).toFixed(1)}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span>V (Valid, 20%):</span>
+                                  <span className="font-mono">0.20 × {v} = {(0.2 * v).toFixed(1)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          {needsSteward && (
+                            <div className="text-[11px] font-medium text-amber-800">
+                              Steward Approval Required (score &lt; 90 or pending review)
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-600">
+                            {m.match_method} · S:{m.source_validation_score ?? "-"} · M:{m.mapping_validation_score ?? "-"} · X:{m.consistency_score ?? "-"} · V:{m.semantic_validation_score ?? "-"}
+                          </div>
+                          {m.reviewed_by && (
+                            <div className="text-[11px] text-brand-700">
+                              Steward: {m.reviewed_by} ({m.reviewed_at || ""})
+                            </div>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-3 text-xs text-slate-500">
+                      {lineage.ws2_mapping_lineage.status || "mapping provenance unavailable"}
+                    </div>
+                  )}
+                </details>
+              )}
+
               {activeRec?.sql && (
                 <details className="rounded-xl border border-slate-200 bg-white overflow-hidden">
                   <summary className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 cursor-pointer text-[11px] font-semibold uppercase tracking-wider text-brand-700 flex items-center gap-1.5 select-none">

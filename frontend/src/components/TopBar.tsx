@@ -6,9 +6,10 @@ interface TopBarProps {
   activeRole: string;
   health: HealthResponse | null;
   healthError: boolean;
+  onOpenWs2Approvals: () => void;
 }
 
-export function TopBar({ threadId, activeRole, health, healthError }: TopBarProps) {
+export function TopBar({ threadId, activeRole, health, healthError, onOpenWs2Approvals }: TopBarProps) {
   return (
     <header className="relative z-10 h-14 shrink-0 bg-white/85 backdrop-blur-md border-b border-slate-200/90 px-5 flex items-center justify-between gap-4">
       <div className="flex items-center gap-3 min-w-0">
@@ -30,6 +31,13 @@ export function TopBar({ threadId, activeRole, health, healthError }: TopBarProp
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenWs2Approvals}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-50 border border-brand-200 text-brand-700 hover:bg-brand-100 text-[11.5px] font-medium transition-colors"
+        >
+          WS2 Approvals
+        </button>
         <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[11.5px] font-medium">
           <Database className="w-3.5 h-3.5 text-brand-600" />
           {activeRole}

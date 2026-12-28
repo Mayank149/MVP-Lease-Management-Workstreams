@@ -1241,6 +1241,80 @@ def enrich_lineage_with_snowflake(
                 out["query_id"] = query_id
             enriched["output"] = out
 
+            # Additive WS2 mapping provenance enrichment (only when query touches SEMANTIC or REFERENCE)
+            touches_ws2 = any(
+                ".SEMANTIC." in str(s.get("resolved_name") or s.get("name") or "").upper()
+                or ".REFERENCE." in str(s.get("resolved_name") or s.get("name") or "").upper()
+                for s in (enriched.get("source_tables") or [])
+            )
+            if touches_ws2:
+                try:
+                    try:
+                        cur.execute(
+                            """
+                            SELECT *
+                            FROM WORKPLACE_DEV.REFERENCE.V_LOCATION_CROSSWALK_LINEAGE
+                            ORDER BY SOURCE_SYSTEM, SOURCE_CODE
+                            LIMIT 50
+                            """
+                        )
+                    except Exception:
+                        cur.execute(
+                            """
+                            SELECT
+                                SOURCE_SYSTEM,
+                                SOURCE_CODE,
+                                PROPOSED_BUILDING_ID   AS BUILDING_ID,
+                                PROPOSED_BUILDING_NAME AS BUILDING_NAME,
+                                PROPOSED_FLOOR_ID      AS FLOOR_ID,
+                                PROPOSED_FLOOR_NAME    AS FLOOR_NAME,
+                                CONFIDENCE_SCORE,
+                                MATCH_METHOD,
+                                APPROVAL_STATUS,
+                                REVIEWED_BY,
+                                REVIEWED_AT,
+                                NOTES                  AS REVIEW_NOTES
+                            FROM WORKPLACE_DEV.REFERENCE.V_CROSSWALK_APPROVAL_QUEUE
+                            ORDER BY SOURCE_SYSTEM, SOURCE_CODE
+                            LIMIT 50
+                            """
+                        )
+                    lcols = [d[0].lower() for d in cur.description]
+                    lrows = [dict(zip(lcols, r)) for r in cur.fetchall()]
+                    if lrows:
+                        for lr in lrows:
+                            if lr.get("confidence_score") is not None:
+                                lr["confidence_score"] = float(lr["confidence_score"])
+                            for k in ("source_validation_score", "mapping_validation_score", "consistency_score", "semantic_validation_score"):
+                                if lr.get(k) is not None:
+                                    lr[k] = float(lr[k])
+                            if lr.get("reviewed_at") is not None:
+                                lr["reviewed_at"] = str(lr["reviewed_at"])
+                            if isinstance(lr.get("validation_details"), str):
+                                try:
+                                    import json as _json
+                                    lr["validation_details"] = _json.loads(lr["validation_details"])
+                                except Exception:
+                                    pass
+                        enriched["ws2_mapping_lineage"] = {
+                            "available": True,
+                            "status": "OK",
+                            "validation_version": lrows[0].get("validation_version") or "ws2_mapping_v1",
+                            "mappings": lrows,
+                        }
+                    else:
+                        enriched["ws2_mapping_lineage"] = {
+                            "available": False,
+                            "status": "mapping provenance unavailable",
+                            "mappings": [],
+                        }
+                except Exception as ws2_exc:
+                    enriched["ws2_mapping_lineage"] = {
+                        "available": False,
+                        "status": f"mapping provenance unavailable: {ws2_exc}",
+                        "mappings": [],
+                    }
+
     except Exception as exc:
         sf_errors.append(str(exc))
     if sf_errors:

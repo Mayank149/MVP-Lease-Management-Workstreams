@@ -19,6 +19,7 @@ import { Composer } from "./components/Composer";
 import { DataValidationModal } from "./components/DataValidationModal";
 import { DetailModal } from "./components/DetailModal";
 import { FeedbackDrawer } from "./components/FeedbackDrawer";
+import { Ws2ApprovalsDrawer } from "./components/Ws2ApprovalsDrawer";
 import { LineageModal } from "./components/LineageModal";
 import { MetricsModal } from "./components/MetricsModal";
 import { ProgressStepper } from "./components/ProgressStepper";
@@ -52,6 +53,7 @@ export default function App() {
   // Governance drawers & modals (GUNA & MAYANK only)
   const [auditOpen, setAuditOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [ws2ApprovalsOpen, setWs2ApprovalsOpen] = useState(false);
   const [traces, setTraces] = useState<AuditRecord[]>([]);
   const [feedbacks, setFeedbacks] = useState<AuditRecord[]>([]);
   const [loadingTraces, setLoadingTraces] = useState(false);
@@ -485,6 +487,7 @@ export default function App() {
           activeRole={activeRole}
           health={health}
           healthError={healthError}
+          onOpenWs2Approvals={() => setWs2ApprovalsOpen(true)}
         />
 
         {/* Chat Stream */}
@@ -629,6 +632,11 @@ export default function App() {
         onRefresh={() => refreshGovernance(activeRole)}
         onClose={() => setFeedbackOpen(false)}
         onSelect={(rec) => setSelectedRecord(rec)}
+      />
+      <Ws2ApprovalsDrawer
+        open={ws2ApprovalsOpen}
+        activeRole={activeRole}
+        onClose={() => setWs2ApprovalsOpen(false)}
       />
       <DetailModal
         record={selectedRecord}

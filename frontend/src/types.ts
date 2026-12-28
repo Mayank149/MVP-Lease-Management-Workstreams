@@ -254,10 +254,67 @@ export interface LineageOutputNode {
   column_items?: LineageColumnItem[];
 }
 
+export interface Ws2MappingProvenanceItem {
+  source_system: string;
+  source_code: string;
+  building_id: string;
+  building_name?: string;
+  floor_id: string;
+  floor_name?: string;
+  confidence_score?: number | null;
+  match_method?: string;
+  approval_status?: string;
+  validation_version?: string;
+  source_validation_score?: number | null;
+  mapping_validation_score?: number | null;
+  consistency_score?: number | null;
+  semantic_validation_score?: number | null;
+  validation_failed?: boolean;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_notes?: string | null;
+}
+
+export interface Ws2MappingLineage {
+  available: boolean;
+  status: string;
+  validation_version?: string;
+  mappings: Ws2MappingProvenanceItem[];
+}
+
+export interface Ws2ApprovalItem {
+  staging_id?: string;
+  source_system: string;
+  source_code: string;
+  source_building_name?: string | null;
+  source_floor_name?: string | null;
+  proposed_building_id?: string | null;
+  proposed_building_name?: string | null;
+  proposed_floor_id?: string | null;
+  proposed_floor_name?: string | null;
+  match_method?: string;
+  confidence_score?: number | null;
+  checkpoint_summary?: string | null;
+  hard_gate_reason?: string | null;
+  approval_status: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  notes?: string | null;
+}
+
+export interface Ws2ApprovalQueueResponse {
+  can_decide: boolean;
+  role: string;
+  items: Ws2ApprovalItem[];
+  buildings: Array<{ building_id: string; building_name: string }>;
+  floors: Array<{ floor_id: string; building_id: string; floor_name: string }>;
+}
+
 export interface LineageResponse {
   sql?: string;
   statement_type?: string;
   snowflake_verified?: boolean;
+  ws2_mapping_lineage?: Ws2MappingLineage;
   source_tables?: LineageTableNode[];
   intermediate_tables?: LineageIntermediateNode[];
   transformations?: LineageTransformNode[];

@@ -344,6 +344,157 @@ def get_sql_lineage(req: LineageRequest) -> dict[str, Any]:
     return lineage
 
 
+WS2_STEWARD_ROLES = {"ROLE_WS2_SEMANTICS", "ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"}
+
+
+class Ws2DecisionRequest(BaseModel):
+    decision: str = Field(..., min_length=1)
+    building_id: str | None = None
+    floor_id: str | None = None
+    notes: str = Field(..., min_length=1)
+    role: str | None = None
+
+
+@app.get("/api/ws2/mappings/approval-queue")
+def get_ws2_approval_queue(role: str | None = None) -> dict[str, Any]:
+    """Read WS2 crosswalk approval queue and canonical building/floor options under caller role."""
+    conn = None
+    try:
+        conn = connect_snowflake(role or None)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM WORKPLACE_DEV.REFERENCE.V_CROSSWALK_APPROVAL_QUEUE
+                ORDER BY
+                    CASE APPROVAL_STATUS
+                        WHEN 'PENDING' THEN 0
+                        WHEN 'AUTO_APPROVED' THEN 1
+                        WHEN 'APPROVED' THEN 2
+                        ELSE 3
+                    END,
+                    UPDATED_AT DESC
+                """
+            )
+            cols = [d[0].lower() for d in cur.description]
+            items = []
+            for row in cur.fetchall():
+                rec = dict(zip(cols, row))
+                for k in ("confidence_score", "source_validation_score", "mapping_validation_score", "consistency_score", "semantic_validation_score"):
+                    if rec.get(k) is not None:
+                        rec[k] = float(rec[k])
+                for k in ("reviewed_at", "updated_at"):
+                    if rec.get(k) is not None:
+                        rec[k] = str(rec[k])
+                rec["validation_details"] = _parse_json_col(rec.get("validation_details"))
+                items.append(rec)
+
+            cur.execute("SELECT BUILDING_ID, BUILDING_NAME FROM WORKPLACE_DEV.REFERENCE.BUILDINGS WHERE IS_ACTIVE = TRUE ORDER BY BUILDING_ID")
+            buildings = [{"building_id": r[0], "building_name": r[1]} for r in cur.fetchall()]
+            cur.execute("SELECT FLOOR_ID, BUILDING_ID, FLOOR_NAME FROM WORKPLACE_DEV.REFERENCE.FLOORS WHERE IS_ACTIVE = TRUE ORDER BY BUILDING_ID, FLOOR_NUMBER")
+            floors = [{"floor_id": r[0], "building_id": r[1], "floor_name": r[2]} for r in cur.fetchall()]
+
+        eff_role = (role or os.getenv("SNOWFLAKE_ROLE") or "").upper()
+        return {
+            "can_decide": eff_role in WS2_STEWARD_ROLES,
+            "role": eff_role,
+            "items": items,
+            "buildings": buildings,
+            "floors": floors,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.get("/api/ws2/mappings/{source_system}/{source_code}")
+def get_ws2_mapping_detail(source_system: str, source_code: str, role: str | None = None) -> dict[str, Any]:
+    """Read staged candidate checkpoint evidence and active crosswalk mapping if present."""
+    conn = None
+    try:
+        conn = connect_snowflake(role or None)
+        sys_u = source_system.strip().upper()
+        code_u = source_code.strip().upper()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM WORKPLACE_DEV.REFERENCE.V_CROSSWALK_APPROVAL_QUEUE
+                WHERE UPPER(TRIM(SOURCE_SYSTEM)) = %s AND UPPER(TRIM(SOURCE_CODE)) = %s
+                """,
+                (sys_u, code_u),
+            )
+            cols = [d[0].lower() for d in cur.description]
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Mapping candidate {sys_u}/{code_u} not found.")
+            staged = dict(zip(cols, row))
+            staged["validation_details"] = _parse_json_col(staged.get("validation_details"))
+
+            cur.execute(
+                """
+                SELECT SOURCE_SYSTEM, SOURCE_CODE, BUILDING_ID, FLOOR_ID, CONFIDENCE_SCORE, MATCH_METHOD, APPROVAL_STATUS, VALIDATION_VERSION, IS_ACTIVE
+                FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK
+                WHERE UPPER(TRIM(SOURCE_SYSTEM)) = %s AND UPPER(TRIM(SOURCE_CODE)) = %s
+                """,
+                (sys_u, code_u),
+            )
+            acols = [d[0].lower() for d in cur.description]
+            arow = cur.fetchone()
+            active = dict(zip(acols, arow)) if arow else None
+        return {"staged": staged, "active": active}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@app.post("/api/ws2/mappings/{source_system}/{source_code}/decision")
+def post_ws2_mapping_decision(source_system: str, source_code: str, req: Ws2DecisionRequest) -> dict[str, Any]:
+    """Steward decision endpoint wrapping SP_REVIEW_CROSSWALK_CANDIDATE under caller role."""
+    eff_role = (req.role or os.getenv("SNOWFLAKE_ROLE") or "").upper()
+    if eff_role not in WS2_STEWARD_ROLES:
+        raise HTTPException(status_code=403, detail=f"Role {eff_role or 'UNKNOWN'} is read-only for WS2 mapping approvals.")
+    decision = req.decision.strip().upper()
+    if decision not in {"APPROVE", "REJECT"}:
+        raise HTTPException(status_code=400, detail="decision must be APPROVE or REJECT.")
+    if not req.notes.strip():
+        raise HTTPException(status_code=400, detail="A review reason/comment is required.")
+
+    conn = None
+    try:
+        conn = connect_snowflake(eff_role)
+        with conn.cursor() as cur:
+            cur.execute(
+                "CALL WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE(%s, %s, %s, %s, %s, %s)",
+                (
+                    source_system.strip().upper(),
+                    source_code.strip().upper(),
+                    decision,
+                    req.building_id.strip() if req.building_id else None,
+                    req.floor_id.strip() if req.floor_id else None,
+                    req.notes.strip(),
+                ),
+            )
+            res_row = cur.fetchone()
+        msg = str(res_row[0]) if res_row and res_row[0] is not None else "OK"
+        if msg.startswith("ERROR:"):
+            raise HTTPException(status_code=400, detail=msg)
+        return {"status": "OK", "message": msg}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @app.get("/api/traces")
 def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, Any]:
     """Fetch persisted audit records from GOVERNANCE.ANSWER_LOG (GUNA / WS5 only)."""

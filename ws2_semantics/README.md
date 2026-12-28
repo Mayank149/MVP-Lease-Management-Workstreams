@@ -13,8 +13,8 @@ Executed under `ROLE_WS2_SEMANTICS` using `WH_WORKPLACE_APP_XS`:
   - `REFERENCE.BUILDINGS` — Canonical buildings (`BLD-TWR-A` *Tower A*, `BLD-BLDG-C` *Building C*, `BLD-TWR-D` *Tower D*, region `APAC`).
   - `REFERENCE.FLOORS` — Canonical floors (`FLR-TWR-A-07` *Level 7*, `FLR-TWR-A-08` *Level 8*, `FLR-BLDG-C-03` *Floor 3*, `FLR-TWR-D-02` *Level 2*).
   - `REFERENCE.SPACE_MASTER` — Current desk capacity (`TOTAL_DESKS`, `BOOKABLE_DESKS`, `CLOSURES`) synced dynamically from WS3 `CURATED.DT_SPACE_CAPACITY` (`IS_CURRENT_RECORD = TRUE`).
-  - `REFERENCE.LOCATION_MAPPING_RULES`, `REFERENCE.LOCATION_CROSSWALK_STAGING`, `REFERENCE.V_CROSSWALK_APPROVAL_QUEUE` — Data-driven mapping rules & steward approval queue. `SP_DISCOVER_AND_PROPOSE_CROSSWALKS` discovers source codes from WS3, auto-approves high-confidence matches into `LOCATION_CROSSWALK`, and queues unknowns for `SP_REVIEW_CROSSWALK_CANDIDATE`.
-  - `REFERENCE.LOCATION_CROSSWALK` — Active approved source-to-canonical mappings consumed by WS2 resolved views and WS5 Row Access Policies.
+  - `REFERENCE.LOCATION_MAPPING_RULES`, `REFERENCE.LOCATION_CROSSWALK_STAGING`, `REFERENCE.LOCATION_MAPPING_VALIDATION_HISTORY`, `REFERENCE.V_CROSSWALK_APPROVAL_QUEUE` — Data-driven 4-checkpoint confidence scoring (`0.20*S + 0.35*M + 0.25*X + 0.20*V`, `ws2_mapping_v1`) with mandatory hard-failure gates and steward approval queue (`SP_DISCOVER_AND_PROPOSE_CROSSWALKS`, `SP_REVIEW_CROSSWALK_CANDIDATE`).
+  - `REFERENCE.LOCATION_CROSSWALK` & `REFERENCE.V_LOCATION_CROSSWALK_LINEAGE` — Active approved source-to-canonical mappings with typed confidence/provenance columns consumed by resolved views, WS5 Row Access Policies, and the WS4 SQL Lineage UI.
 - **Guardrail & Resolved Views:**
   - `REFERENCE.V_UNMAPPED_SOURCE_CODES` — Detects any new unmapped codes in `CURATED.V_SOURCE_LOCATION_IDENTIFIERS` (verified `0` unmapped rows).
   - `REFERENCE.V_OCCUPANCY_HOURLY_RESOLVED` & `V_OCCUPANCY_DAILY_RESOLVED` — Hourly/daily UTC occupancy enriched with `BUILDING_ID`, `FLOOR_ID`, `PLANNED_CLOSURES`, and `EFFECTIVE_AVAILABLE_DESK_HOURS`.

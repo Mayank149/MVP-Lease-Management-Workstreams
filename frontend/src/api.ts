@@ -4,6 +4,7 @@ import type {
   DataValidationResponse,
   HealthResponse,
   LineageResponse,
+  Ws2ApprovalQueueResponse,
   MetricsResponse,
   ProgressEvent,
 } from "./types";
@@ -159,5 +160,34 @@ export async function fetchLineage(payload: {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     })
+  );
+}
+
+export async function fetchWs2ApprovalQueue(role: string): Promise<Ws2ApprovalQueueResponse> {
+  return jsonOrThrow<Ws2ApprovalQueueResponse>(
+    await fetch(`/api/ws2/mappings/approval-queue?role=${encodeURIComponent(role)}`)
+  );
+}
+
+export async function submitWs2MappingDecision(
+  sourceSystem: string,
+  sourceCode: string,
+  payload: {
+    decision: "APPROVE" | "REJECT";
+    building_id?: string | null;
+    floor_id?: string | null;
+    notes: string;
+    role: string;
+  }
+): Promise<{ status: string; message: string }> {
+  return jsonOrThrow<{ status: string; message: string }>(
+    await fetch(
+      `/api/ws2/mappings/${encodeURIComponent(sourceSystem)}/${encodeURIComponent(sourceCode)}/decision`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    )
   );
 }
