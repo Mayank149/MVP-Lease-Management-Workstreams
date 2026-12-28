@@ -33,7 +33,7 @@ export function FeedbackDrawer({
             <ThumbsUp className="w-5 h-5 text-emerald-600 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900">
-                WS5 Answer Feedback Log
+                Answer Feedback Log
               </h2>
               <p className="text-[11px] text-slate-500 font-mono truncate">
                 GOVERNANCE.FEEDBACK_LOG

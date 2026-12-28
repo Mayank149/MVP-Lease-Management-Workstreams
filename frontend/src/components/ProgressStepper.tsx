@@ -1,5 +1,6 @@
 import { Loader2 } from "lucide-react";
 import type { ProgressEvent } from "../types";
+import { getRoleLabel } from "../roleLabels";
 
 interface ProgressStepperProps {
   role: string;
@@ -13,7 +14,7 @@ export function ProgressStepper({ role, events }: ProgressStepperProps) {
       <div className="flex items-center justify-between gap-3 mb-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-brand-700">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          Querying Snowflake under {role}
+          Querying Snowflake under {getRoleLabel(role)}
         </div>
         {latest && (
           <span className="text-[11px] font-mono text-slate-400">

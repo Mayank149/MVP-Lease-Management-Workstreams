@@ -1,5 +1,6 @@
 import { Database, Layers } from "lucide-react";
 import type { HealthResponse } from "../types";
+import { getRoleLabel } from "../roleLabels";
 
 interface TopBarProps {
   threadId: string | null;
@@ -40,7 +41,7 @@ export function TopBar({ threadId, activeRole, health, healthError, onOpenWs2App
         </button>
         <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[11.5px] font-medium">
           <Database className="w-3.5 h-3.5 text-brand-600" />
-          {activeRole}
+          {getRoleLabel(activeRole)}
         </span>
         <div
           className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 bg-white text-[11px] font-medium text-slate-600"

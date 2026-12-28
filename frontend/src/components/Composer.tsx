@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp } from "lucide-react";
+import { getRoleLabel } from "../roleLabels";
 
 interface ComposerProps {
   onSend: (question: string) => void;
@@ -41,7 +42,7 @@ export function Composer({ onSend, disabled, activeRole }: ComposerProps) {
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           disabled={disabled}
-          placeholder={`Ask about utilisation, rent, lease clauses, or data freshness as ${activeRole}...`}
+          placeholder={`Ask about utilisation, rent, lease clauses, or data freshness as ${getRoleLabel(activeRole)}...`}
           className="flex-1 bg-transparent resize-none text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none py-1.5 max-h-32 leading-relaxed"
         />
         <button

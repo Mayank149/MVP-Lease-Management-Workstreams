@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, ShieldAlert, X, XCircle } from "lucide-react";
 import { fetchWs2ApprovalQueue, submitWs2MappingDecision } from "../api";
 import type { Ws2ApprovalQueueResponse } from "../types";
+import { getRoleLabel } from "../roleLabels";
 
 interface Ws2ApprovalsDrawerProps {
   open: boolean;
@@ -73,8 +74,8 @@ export function Ws2ApprovalsDrawer({ open, activeRole, onClose }: Ws2ApprovalsDr
             <h2 className="text-sm font-semibold text-slate-900">WS2 Mapping &amp; Approval Workflow</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {data?.can_decide
-                ? `Steward Mode (${data.role}) · Approve, Correct, or Reject`
-                : `Read-Only (${activeRole}) · Steward role required to decide`}
+                ? `Steward Mode (${getRoleLabel(data.role)}) · Approve, Correct, or Reject`
+                : `Read-Only (${getRoleLabel(activeRole)}) · Admin role required to decide`}
             </p>
           </div>
           <button

@@ -4,6 +4,23 @@ Chronological record of workstream implementation, live Snowflake deployment, an
 
 ---
 
+## 2026-12-28 — Simplified Four-Role RBAC (`Admin`, `Leadership`, `Legal`, `Finance`)
+
+1. **Removed `WS1`–`WS5` from Selectable App Roles**
+   - Updated `ROLE_DEFINITIONS` in `ws4_agents_search/scripts/local_trial_agent.py` to expose exactly 4 clean roles:
+     - **Admin** (`ROLE_WS1_PLATFORM_ADMIN`): Combines WS1 + WS5 powers (full data access plus Audit Log, Feedback Log, Metrics Scorecard, Data Validation, and Mapping Approvals).
+     - **Leadership** (`ROLE_PERSONA_LEADERSHIP_APAC`): Full portfolio, occupancy, rent, and lease access (read-only, no audit/admin controls).
+     - **Legal** (`ROLE_PERSONA_LEGAL`): Assigned leases, clauses, and landlord terms (`LEGAL_ASSIGNMENT`, rent masked).
+     - **Finance** (`ROLE_PERSONA_FINANCE`): Rent, financial history, and occupancy for assigned region(s) (clauses restricted).
+   - Added internal `_INTERNAL_SERVICE_ENV_SUFFIX` / `_connect_admin_governance()` in `ws4_agents_search/scripts/web_trial_agent.py` so Admin retains seamless access to WS5-owned Snowflake governance views/procedures without exposing `WS1`–`WS5` roles in the UI.
+   - Normalized `AUDIT_ALLOWED_ROLES`, `WS2_STEWARD_ROLES`, and `resolve_default_role()` to `ROLE_WS1_PLATFORM_ADMIN`.
+
+2. **UI Role Selector & Copy Cleanup**
+   - Simplified `frontend/src/components/RoleSelector.tsx`, `frontend/src/App.tsx`, `frontend/src/types.ts`, `frontend/src/components/Sidebar.tsx`, `frontend/src/components/AuditDrawer.tsx`, and `frontend/src/components/FeedbackDrawer.tsx` to remove `WS1`–`WS5` role entries and legacy labels.
+   - Added `ws5_governance_evaluation/sql/06_rbac_four_roles_alignment.sql` to align `GOVERNANCE.ROLE_PERMISSION_MATRIX` and document the Snowflake grants for `Admin` and `Leadership`.
+
+---
+
 ## 2026-12-11 — WS5 Implementation & Repository Hardening
 
 1. **WS5 Core Module Created (`ws5_governance_evaluation/`)**

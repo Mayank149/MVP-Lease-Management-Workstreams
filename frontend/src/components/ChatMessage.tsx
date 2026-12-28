@@ -10,6 +10,7 @@ import {
   User,
 } from "lucide-react";
 import type { ChatMessageItem, SqlExecutionRecord } from "../types";
+import { getRoleLabel } from "../roleLabels";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 interface ChatMessageProps {
@@ -78,7 +79,7 @@ export function ChatMessage({
               You
             </span>
             <span className="text-[10.5px] font-mono text-slate-400">
-              {message.role}
+              {getRoleLabel(message.role)}
             </span>
           </div>
           <div className="text-sm leading-relaxed whitespace-pre-wrap break-words">
@@ -129,8 +130,8 @@ export function ChatMessage({
                 {m.confidence_label ? ` (${m.confidence_label})` : ""}
               </span>
             )}
-            <span className="text-[10.5px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-              {message.role}
+            <span className="text-[10.5px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+              {getRoleLabel(message.role)}
             </span>
           </div>
         </div>

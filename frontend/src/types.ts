@@ -3,6 +3,8 @@ export interface RoleInfo {
   label: string;
   group: string;
   audit_access: boolean;
+  data_scope?: string;
+  description?: string;
   dedicated_configured: boolean;
   configured_user: string;
 }

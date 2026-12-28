@@ -33,7 +33,7 @@ export function AuditDrawer({
             <ShieldCheck className="w-5 h-5 text-brand-600 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900">
-                WS5 Governance Audit Log
+                Governance Audit Log
               </h2>
               <p className="text-[11px] text-slate-500 font-mono truncate">
                 GOVERNANCE.ANSWER_LOG

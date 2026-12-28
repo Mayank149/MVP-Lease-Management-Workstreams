@@ -323,26 +323,72 @@ def _require_snowflake() -> Any:
     return snowflake_connector
 
 
+DEFAULT_APP_ROLE = "ROLE_WS1_PLATFORM_ADMIN"
+
+# User-facing selectable roles (WS1–WS5 removed from selector).
+# Admin combines WS1 platform administration + WS5 governance/audit capabilities.
 ROLE_DEFINITIONS: list[dict[str, str]] = [
-    {"role": "ROLE_WS1_PLATFORM_ADMIN", "env_suffix": "WS1", "label": "WS1 · Guna (Platform Admin)", "group": "Workstreams", "audit_access": "true"},
-    {"role": "ROLE_WS2_SEMANTICS", "env_suffix": "WS2", "label": "WS2 · Ishita (Semantics)", "group": "Workstreams", "audit_access": "false"},
-    {"role": "ROLE_WS3_DATA", "env_suffix": "WS3", "label": "WS3 · Pawani (Data & Freshness)", "group": "Workstreams", "audit_access": "false"},
-    {"role": "ROLE_WS4_AGENTS", "env_suffix": "WS4", "label": "WS4 · Surya (Agents & Search)", "group": "Workstreams", "audit_access": "false"},
-    {"role": "ROLE_WS5_GOVERNANCE", "env_suffix": "WS5", "label": "WS5 · Mayank (Governance)", "group": "Workstreams", "audit_access": "true"},
-    {"role": "ROLE_PERSONA_LEADERSHIP_APAC", "env_suffix": "LEADERSHIP_APAC", "label": "Persona · Leadership APAC", "group": "Personas", "audit_access": "false"},
-    {"role": "ROLE_PERSONA_LEGAL", "env_suffix": "LEGAL", "label": "Persona · Legal", "group": "Personas", "audit_access": "false"},
-    {"role": "ROLE_PERSONA_FINANCE", "env_suffix": "FINANCE", "label": "Persona · Finance", "group": "Personas", "audit_access": "false"},
+    {
+        "role": "ROLE_WS1_PLATFORM_ADMIN",
+        "env_suffix": "WS1",
+        "label": "Admin",
+        "group": "Roles",
+        "audit_access": "true",
+        "data_scope": "ALL",
+        "description": "Full data access · Audit logs, evaluation & approvals",
+    },
+    {
+        "role": "ROLE_PERSONA_LEADERSHIP_APAC",
+        "env_suffix": "LEADERSHIP_APAC",
+        "label": "Leadership",
+        "group": "Roles",
+        "audit_access": "false",
+        "data_scope": "ALL",
+        "description": "Full portfolio, occupancy, rent & lease data",
+    },
+    {
+        "role": "ROLE_PERSONA_LEGAL",
+        "env_suffix": "LEGAL",
+        "label": "Legal",
+        "group": "Roles",
+        "audit_access": "false",
+        "data_scope": "LEGAL_ASSIGNED",
+        "description": "Assigned leases, clauses & landlord terms (rent masked)",
+    },
+    {
+        "role": "ROLE_PERSONA_FINANCE",
+        "env_suffix": "FINANCE",
+        "label": "Finance",
+        "group": "Roles",
+        "audit_access": "false",
+        "data_scope": "FINANCE_REGIONAL",
+        "description": "Rent, financial history & occupancy (clauses restricted)",
+    },
 ]
 _ROLE_BY_NAME: dict[str, dict[str, str]] = {r["role"]: r for r in ROLE_DEFINITIONS}
+
+# Internal-only credential mappings for background governance sync/execution
+# (never exposed in the UI role selector).
+_INTERNAL_SERVICE_ENV_SUFFIX: dict[str, str] = {
+    "ROLE_WS5_GOVERNANCE": "WS5",
+}
+
+
+def resolve_default_role() -> str:
+    """Return a valid selectable default role, mapping legacy WS roles to Admin."""
+    env_role = os.getenv("SNOWFLAKE_ROLE", DEFAULT_APP_ROLE).strip()
+    if env_role in _ROLE_BY_NAME:
+        return env_role
+    return DEFAULT_APP_ROLE
 
 
 def get_role_credentials(role_override: str | None = None) -> tuple[str, str, str]:
     """Resolve (user, password, role) without ever mixing a role's username with another user's password."""
-    role = (role_override or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
-    default_role = os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS").strip()
+    role = (role_override or resolve_default_role()).strip()
+    default_role = os.getenv("SNOWFLAKE_ROLE", DEFAULT_APP_ROLE).strip()
     meta = _ROLE_BY_NAME.get(role)
-    if meta:
-        suffix = meta["env_suffix"]
+    suffix = meta["env_suffix"] if meta else _INTERNAL_SERVICE_ENV_SUFFIX.get(role)
+    if suffix:
         role_user = os.getenv(f"SNOWFLAKE_USER_{suffix}", "").strip()
         role_pw = os.getenv(f"SNOWFLAKE_PASSWORD_{suffix}", "").strip()
         if role_user and role_pw:
@@ -370,6 +416,8 @@ def list_role_statuses() -> list[dict[str, Any]]:
             "label": r["label"],
             "group": r["group"],
             "audit_access": r["audit_access"] == "true",
+            "data_scope": r["data_scope"],
+            "description": r["description"],
             "dedicated_configured": has_user and has_pw,
             "configured_user": os.getenv(f"SNOWFLAKE_USER_{suffix}", "").strip() or os.getenv("SNOWFLAKE_USER", ""),
         })

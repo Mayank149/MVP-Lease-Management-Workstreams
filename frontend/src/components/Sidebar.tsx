@@ -274,8 +274,7 @@ export function Sidebar({
           <div className="rounded-lg bg-slate-900/65 border border-slate-700/70 px-3 py-2.5 text-[11px] text-slate-400 flex items-start gap-2">
             <KeyRound className="w-3.5 h-3.5 text-slate-500 mt-0.5 shrink-0" />
             <span className="leading-relaxed">
-              Governance logs &amp; scorecard are restricted to WS1 Admin and
-              WS5 Governance.
+              Governance logs &amp; scorecard are restricted to the Admin role.
             </span>
           </div>
         )}
@@ -358,7 +357,7 @@ export function Sidebar({
 
       {/* Footer */}
       <div className="relative z-10 px-4 py-3 border-t border-slate-700/60 bg-slate-950/45 text-[11px] text-slate-500">
-        WS1 &middot; WS2 &middot; WS3 &middot; WS4 &middot; WS5 Integrated MVP
+        Lease Management &middot; Governed RBAC
       </div>
     </aside>
   );

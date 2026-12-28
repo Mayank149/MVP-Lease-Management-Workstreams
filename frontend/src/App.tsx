@@ -25,6 +25,7 @@ import { MetricsModal } from "./components/MetricsModal";
 import { ProgressStepper } from "./components/ProgressStepper";
 import { DEMO_PROMPTS, Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { getRoleLabel } from "./roleLabels";
 import type {
   AuditRecord,
   DataValidationResponse,
@@ -36,21 +37,18 @@ import type {
   SqlExecutionRecord,
 } from "./types";
 
-const DEFAULT_AUDIT_ROLES = new Set([
-  "ROLE_WS1_PLATFORM_ADMIN",
-  "ROLE_WS5_GOVERNANCE",
-]);
+const DEFAULT_AUDIT_ROLES = new Set(["ROLE_WS1_PLATFORM_ADMIN"]);
 
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState(false);
-  const [activeRole, setActiveRole] = useState("ROLE_WS4_AGENTS");
+  const [activeRole, setActiveRole] = useState("ROLE_WS1_PLATFORM_ADMIN");
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [progressEvents, setProgressEvents] = useState<ProgressEvent[]>([]);
 
-  // Governance drawers & modals (GUNA & MAYANK only)
+  // Governance drawers & modals (Admin only)
   const [auditOpen, setAuditOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [ws2ApprovalsOpen, setWs2ApprovalsOpen] = useState(false);
@@ -78,7 +76,7 @@ export default function App() {
   const [lineageOpen, setLineageOpen] = useState(false);
   const [lineageSqlRecs, setLineageSqlRecs] = useState<SqlExecutionRecord[]>([]);
   const [lineageActiveIndex, setLineageActiveIndex] = useState(0);
-  const [lineageRole, setLineageRole] = useState<string>("ROLE_WS4_AGENTS");
+  const [lineageRole, setLineageRole] = useState<string>("ROLE_WS1_PLATFORM_ADMIN");
   const [lineageData, setLineageData] = useState<LineageResponse | null>(null);
   const [lineageLoading, setLineageLoading] = useState(false);
   const [lineageError, setLineageError] = useState<string | null>(null);
@@ -94,7 +92,12 @@ export default function App() {
     fetchHealth()
       .then((h) => {
         setHealth(h);
-        if (h.default_role) setActiveRole(h.default_role);
+        const validRoles = new Set((h.roles || []).map((r) => r.role));
+        if (h.default_role && validRoles.has(h.default_role)) {
+          setActiveRole(h.default_role);
+        } else if (h.roles && h.roles.length > 0) {
+          setActiveRole(h.roles[0].role);
+        }
       })
       .catch(() => setHealthError(true));
   }, []);
@@ -510,8 +513,8 @@ export default function App() {
                     Ask natural-language questions across occupancy utilisation,
                     commercial leases, rent schedules, and clause documents.
                     Every query executes inside Snowflake under{" "}
-                    <span className="font-mono text-slate-800 font-medium bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/80">
-                      {activeRole}
+                    <span className="font-medium text-slate-800 bg-white/80 px-1.5 py-0.5 rounded border border-slate-200/80">
+                      {getRoleLabel(activeRole)}
                     </span>
                     .
                   </p>

@@ -34,10 +34,12 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from local_trial_agent import (  # noqa: E402
+    DEFAULT_APP_ROLE,
     build_irrelevant_question_response,
     check_question_relevance,
     connect_snowflake,
     list_role_statuses,
+    resolve_default_role,
     run_turn,
 )
 from sql_lineage import enrich_lineage_with_snowflake, parse_sql_lineage  # noqa: E402
@@ -45,7 +47,8 @@ from sql_lineage import enrich_lineage_with_snowflake, parse_sql_lineage  # noqa
 load_dotenv(_SCRIPTS_DIR.parent / ".env", override=True)
 load_dotenv(override=True)
 
-AUDIT_ALLOWED_ROLES = {"ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"}
+# Admin combines WS1 platform administration + WS5 governance/audit privileges.
+AUDIT_ALLOWED_ROLES = {"ROLE_WS1_PLATFORM_ADMIN"}
 
 app = FastAPI(title="Lease Management Assistant")
 
@@ -118,7 +121,7 @@ def _parse_agent_provider_model(agent_name: str | None) -> tuple[str, str]:
 
 def _sync_governance_feedback_logs() -> None:
     """Best-effort immediate sync from AI.V_WS5_EVALUATION_EVIDENCE into GOVERNANCE logs."""
-    for gov_role in ("ROLE_WS5_GOVERNANCE", "ROLE_WS1_PLATFORM_ADMIN"):
+    for gov_role in (DEFAULT_APP_ROLE, "ROLE_WS5_GOVERNANCE"):
         gov_conn = None
         try:
             gov_conn = connect_snowflake(gov_role)
@@ -132,6 +135,14 @@ def _sync_governance_feedback_logs() -> None:
                 gov_conn.close()
 
 
+def _connect_admin_governance(requested_role: str) -> Any:
+    """Connect for Admin governance operations, falling back internally to WS5 service role if needed."""
+    try:
+        return connect_snowflake(requested_role)
+    except Exception:
+        return connect_snowflake("ROLE_WS5_GOVERNANCE")
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     """Return local server readiness and role metadata without exposing secrets."""
@@ -139,7 +150,7 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
-        "default_role": os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS"),
+        "default_role": resolve_default_role(),
         "snowflake_configured": bool(os.getenv("SNOWFLAKE_ACCOUNT") and os.getenv("SNOWFLAKE_USER")),
         "gemini_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
         "groq_configured": bool(os.getenv("GROQ_API_KEY", "").strip()),
@@ -152,7 +163,7 @@ def health() -> dict[str, Any]:
 def ask_agent(req: AskRequest) -> dict[str, Any]:
     """Execute one agent turn against Snowflake and log to AI + GOVERNANCE.ANSWER_LOG."""
     question = req.question.strip()
-    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    eff_role = req.role or resolve_default_role()
     client, model, groq_key, groq_model = _get_optional_llm_config()
     guard = check_question_relevance(
         question,
@@ -212,7 +223,7 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
     """Stream real-time background progress events (NDJSON) followed by final answer."""
     question = req.question.strip()
     client, model, groq_key, groq_model = _get_optional_llm_config()
-    eff_role = req.role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")
+    eff_role = req.role or resolve_default_role()
     event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
     started = time.perf_counter()
 
@@ -344,7 +355,7 @@ def get_sql_lineage(req: LineageRequest) -> dict[str, Any]:
     return lineage
 
 
-WS2_STEWARD_ROLES = {"ROLE_WS2_SEMANTICS", "ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"}
+WS2_STEWARD_ROLES = {"ROLE_WS1_PLATFORM_ADMIN"}
 
 
 class Ws2DecisionRequest(BaseModel):
@@ -497,18 +508,18 @@ def post_ws2_mapping_decision(source_system: str, source_code: str, req: Ws2Deci
 
 @app.get("/api/traces")
 def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, Any]:
-    """Fetch persisted audit records from GOVERNANCE.ANSWER_LOG (GUNA / WS5 only)."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    """Fetch persisted audit records from GOVERNANCE.ANSWER_LOG (Admin role only)."""
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Audit Log access is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+            detail="Audit Log access is restricted to Admin.",
         )
 
     capped = max(1, min(limit, 50))
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -575,18 +586,18 @@ def list_recent_traces(limit: int = 25, role: str | None = None) -> dict[str, An
 
 @app.get("/api/feedbacks")
 def list_recent_feedbacks(limit: int = 25, role: str | None = None) -> dict[str, Any]:
-    """Fetch persisted user feedback from GOVERNANCE.FEEDBACK_LOG (GUNA / WS5 only)."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    """Fetch persisted user feedback from GOVERNANCE.FEEDBACK_LOG (Admin role only)."""
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Feedback Log access is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+            detail="Feedback Log access is restricted to Admin.",
         )
 
     capped = max(1, min(limit, 50))
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -654,17 +665,17 @@ def list_recent_feedbacks(limit: int = 25, role: str | None = None) -> dict[str,
 
 @app.get("/api/metrics")
 def get_model_metrics(role: str | None = None) -> dict[str, Any]:
-    """Return Model Accuracy & Governance Scorecard from WS5 views (GUNA / WS5 only)."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    """Return Model Accuracy & Governance Scorecard (Admin role only)."""
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Metrics Scorecard is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+            detail="Metrics Scorecard is restricted to Admin.",
         )
 
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         with conn.cursor() as cur:
             cur.execute("SELECT * FROM WORKPLACE_DEV.GOVERNANCE.V_MODEL_ACCURACY_SCORECARD")
             sc_cols = [d[0] for d in cur.description]
@@ -740,17 +751,17 @@ def get_model_metrics(role: str | None = None) -> dict[str, Any]:
 
 @app.post("/api/metrics/run-eval")
 def run_evaluation_benchmark(role: str | None = None) -> dict[str, Any]:
-    """Execute all 30 WS5 evaluation cases (including M4 held-back) and return updated scorecard."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    """Execute all 30 evaluation cases and return updated scorecard (Admin role only)."""
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Running evaluation benchmarks is restricted to WS1 Admin (GUNA) and WS5 Governance (MAYANK).",
+            detail="Running evaluation benchmarks is restricted to Admin.",
         )
 
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         with conn.cursor() as cur:
             cur.execute("CALL WORKPLACE_DEV.GOVERNANCE.SP_RUN_EVALUATION_SUITE('UI_30_CASE_SHOWCASE', TRUE)")
             row = cur.fetchone()
@@ -770,16 +781,16 @@ def run_evaluation_benchmark(role: str | None = None) -> dict[str, Any]:
 @app.get("/api/data-validation")
 def get_data_validation(role: str | None = None) -> dict[str, Any]:
     """Return latest upstream/midstream/downstream Data Validation run and RAW quarantine rows."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Data Validation is restricted to WS1 Admin and WS5 Governance.",
+            detail="Data Validation is restricted to Admin.",
         )
 
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         checks: list[dict[str, Any]] = []
         quarantine: list[dict[str, Any]] = []
         summary: dict[str, Any] = {}
@@ -883,16 +894,16 @@ def get_data_validation(role: str | None = None) -> dict[str, Any]:
 @app.post("/api/data-validation/run")
 def run_data_validation(role: str | None = None, sla_minutes: int = 1440) -> dict[str, Any]:
     """Execute SP_RUN_DATA_VALIDATION_SUITE on WH_WORKPLACE_ETL_XS and return latest results."""
-    active_role = (role or os.getenv("SNOWFLAKE_ROLE", "ROLE_WS4_AGENTS")).strip()
+    active_role = (role or resolve_default_role()).strip()
     if active_role not in AUDIT_ALLOWED_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Running Data Validation is restricted to WS1 Admin and WS5 Governance.",
+            detail="Running Data Validation is restricted to Admin.",
         )
 
     conn = None
     try:
-        conn = connect_snowflake(active_role)
+        conn = _connect_admin_governance(active_role)
         with conn.cursor() as cur:
             cur.execute("USE WAREHOUSE WH_WORKPLACE_ETL_XS")
             cur.execute(
