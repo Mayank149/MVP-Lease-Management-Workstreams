@@ -43,6 +43,7 @@ from local_trial_agent import (  # noqa: E402
     run_turn,
 )
 from sql_lineage import enrich_lineage_with_snowflake, parse_sql_lineage  # noqa: E402
+from ws2_confidence import evaluate_candidate, get_downstream_impact  # noqa: E402
 
 load_dotenv(_SCRIPTS_DIR.parent / ".env", override=True)
 load_dotenv(override=True)
@@ -400,15 +401,62 @@ def get_ws2_approval_queue(role: str | None = None) -> dict[str, Any]:
                 rec["validation_details"] = _parse_json_col(rec.get("validation_details"))
                 items.append(rec)
 
-            cur.execute("SELECT BUILDING_ID, BUILDING_NAME FROM WORKPLACE_DEV.REFERENCE.BUILDINGS WHERE IS_ACTIVE = TRUE ORDER BY BUILDING_ID")
-            buildings = [{"building_id": r[0], "building_name": r[1]} for r in cur.fetchall()]
-            cur.execute("SELECT FLOOR_ID, BUILDING_ID, FLOOR_NAME FROM WORKPLACE_DEV.REFERENCE.FLOORS WHERE IS_ACTIVE = TRUE ORDER BY BUILDING_ID, FLOOR_NUMBER")
-            floors = [{"floor_id": r[0], "building_id": r[1], "floor_name": r[2]} for r in cur.fetchall()]
+            cur.execute("SELECT BUILDING_ID, BUILDING_NAME, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.BUILDINGS ORDER BY BUILDING_ID")
+            bldg_rows = cur.fetchall()
+            buildings = [{"building_id": r[0], "building_name": r[1]} for r in bldg_rows if r[2]]
+            bldg_meta = {r[0]: {"name": r[1], "active": bool(r[2])} for r in bldg_rows}
 
+            cur.execute("SELECT FLOOR_ID, BUILDING_ID, FLOOR_NAME, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.FLOORS ORDER BY BUILDING_ID, FLOOR_NUMBER")
+            flr_rows = cur.fetchall()
+            floors = [{"floor_id": r[0], "building_id": r[1], "floor_name": r[2]} for r in flr_rows if r[3]]
+            flr_meta = {r[0]: {"building_id": r[1], "name": r[2], "active": bool(r[3])} for r in flr_rows}
+
+            pair_counts: dict[tuple[str, str], int] = {}
+            for rec in items:
+                pb = rec.get("proposed_building_id")
+                pf = rec.get("proposed_floor_id")
+                if pb and pf:
+                    pair_counts[(pb, pf)] = pair_counts.get((pb, pf), 0) + 1
+
+            for rec in items:
+                pb = rec.get("proposed_building_id")
+                pf = rec.get("proposed_floor_id")
+                b_info = bldg_meta.get(pb) if pb else None
+                f_info = flr_meta.get(pf) if pf else None
+                ev = evaluate_candidate(
+                    source_system=rec.get("source_system"),
+                    source_code=rec.get("source_code"),
+                    source_building_name=rec.get("source_building_name"),
+                    source_floor_name=rec.get("source_floor_name"),
+                    proposed_building_id=pb,
+                    proposed_floor_id=pf,
+                    match_method=rec.get("match_method"),
+                    building_exists=b_info is not None,
+                    building_active=bool(b_info and b_info["active"]),
+                    floor_exists=f_info is not None,
+                    floor_active=bool(f_info and f_info["active"]),
+                    floor_belongs_to_building=bool(f_info and pb and f_info["building_id"] == pb),
+                    cross_source_support_count=pair_counts.get((pb, pf), 0) if (pb and pf) else 0,
+                )
+                rec["evaluation"] = ev.to_dict()
+                rec["downstream_impact"] = get_downstream_impact(rec.get("source_system"))
+
+        auto_approved = sum(1 for i in items if (i.get("approval_status") or "").upper() == "AUTO_APPROVED")
+        manually_approved = sum(1 for i in items if (i.get("approval_status") or "").upper() == "APPROVED")
+        pending_review = sum(1 for i in items if (i.get("approval_status") or "").upper() in {"PENDING", "PENDING_REVIEW"})
+        rejected_or_unresolved = len(items) - auto_approved - manually_approved - pending_review
+        summary = {
+            "total": len(items),
+            "auto_approved": auto_approved,
+            "manually_approved": manually_approved,
+            "pending_review": pending_review,
+            "rejected_or_unresolved": rejected_or_unresolved,
+        }
         eff_role = (role or os.getenv("SNOWFLAKE_ROLE") or "").upper()
         return {
             "can_decide": eff_role in WS2_STEWARD_ROLES,
             "role": eff_role,
+            "summary": summary,
             "items": items,
             "buildings": buildings,
             "floors": floors,
@@ -481,6 +529,23 @@ def post_ws2_mapping_decision(source_system: str, source_code: str, req: Ws2Deci
     try:
         conn = connect_snowflake(eff_role)
         with conn.cursor() as cur:
+            if decision == "APPROVE" and (req.building_id or req.floor_id):
+                if req.building_id:
+                    cur.execute("SELECT IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.BUILDINGS WHERE BUILDING_ID = %s", (req.building_id.strip(),))
+                    brow = cur.fetchone()
+                    if not brow:
+                        raise HTTPException(status_code=400, detail=f"Canonical building {req.building_id} does not exist.")
+                    if not brow[0]:
+                        raise HTTPException(status_code=400, detail=f"Canonical building {req.building_id} is inactive.")
+                if req.floor_id:
+                    cur.execute("SELECT BUILDING_ID, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.FLOORS WHERE FLOOR_ID = %s", (req.floor_id.strip(),))
+                    frow = cur.fetchone()
+                    if not frow:
+                        raise HTTPException(status_code=400, detail=f"Canonical floor {req.floor_id} does not exist.")
+                    if not frow[1]:
+                        raise HTTPException(status_code=400, detail=f"Canonical floor {req.floor_id} is inactive.")
+                    if req.building_id and frow[0] != req.building_id.strip():
+                        raise HTTPException(status_code=400, detail=f"Floor {req.floor_id} does not belong to building {req.building_id}.")
             cur.execute(
                 "CALL WORKPLACE_DEV.REFERENCE.SP_REVIEW_CROSSWALK_CANDIDATE(%s, %s, %s, %s, %s, %s)",
                 (

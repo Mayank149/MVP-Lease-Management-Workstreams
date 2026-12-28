@@ -275,13 +275,35 @@ export interface Ws2MappingProvenanceItem {
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   review_notes?: string | null;
+  evaluation?: Ws2ConfidenceEvaluation;
 }
 
 export interface Ws2MappingLineage {
   available: boolean;
+  used_in_query?: boolean;
   status: string;
   validation_version?: string;
   mappings: Ws2MappingProvenanceItem[];
+}
+
+export interface Ws2ConfidenceEvaluation {
+  mapping_evidence: number | null;
+  source_validity: number | null;
+  cross_source_consistency: number | null;
+  semantic_integrity: number | null;
+  overall_confidence: number | null;
+  evaluation_complete: boolean;
+  hard_gate_failed: boolean;
+  failed_checks: string[];
+  recommended_status: string;
+  scoring_version: string;
+  evaluated_at: string;
+  weights: Record<string, number>;
+}
+
+export interface Ws2DownstreamImpact {
+  resolved_views: string[];
+  semantic_views: string[];
 }
 
 export interface Ws2ApprovalItem {
@@ -302,11 +324,20 @@ export interface Ws2ApprovalItem {
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   notes?: string | null;
+  evaluation?: Ws2ConfidenceEvaluation;
+  downstream_impact?: Ws2DownstreamImpact;
 }
 
 export interface Ws2ApprovalQueueResponse {
   can_decide: boolean;
   role: string;
+  summary?: {
+    total: number;
+    auto_approved: number;
+    manually_approved?: number;
+    pending_review: number;
+    rejected_or_unresolved: number;
+  };
   items: Ws2ApprovalItem[];
   buildings: Array<{ building_id: string; building_name: string }>;
   floors: Array<{ floor_id: string; building_id: string; floor_name: string }>;

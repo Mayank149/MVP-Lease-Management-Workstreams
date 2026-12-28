@@ -1282,6 +1282,18 @@ def enrich_lineage_with_snowflake(
                     lcols = [d[0].lower() for d in cur.description]
                     lrows = [dict(zip(lcols, r)) for r in cur.fetchall()]
                     if lrows:
+                        from ws2_confidence import evaluate_candidate
+                        cur.execute("SELECT BUILDING_ID, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.BUILDINGS")
+                        bldg_meta = {r[0]: bool(r[1]) for r in cur.fetchall()}
+                        cur.execute("SELECT FLOOR_ID, BUILDING_ID, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.FLOORS")
+                        flr_meta = {r[0]: (r[1], bool(r[2])) for r in cur.fetchall()}
+                        pair_counts: dict[tuple[str, str], int] = {}
+                        for lr in lrows:
+                            bid = lr.get("building_id")
+                            fid = lr.get("floor_id")
+                            if bid and fid:
+                                pair_counts[(bid, fid)] = pair_counts.get((bid, fid), 0) + 1
+
                         for lr in lrows:
                             if lr.get("confidence_score") is not None:
                                 lr["confidence_score"] = float(lr["confidence_score"])
@@ -1296,24 +1308,86 @@ def enrich_lineage_with_snowflake(
                                     lr["validation_details"] = _json.loads(lr["validation_details"])
                                 except Exception:
                                     pass
+                            bid = lr.get("building_id")
+                            fid = lr.get("floor_id")
+                            f_info = flr_meta.get(fid) if fid else None
+                            ev = evaluate_candidate(
+                                source_system=lr.get("source_system"),
+                                source_code=lr.get("source_code"),
+                                source_building_name=lr.get("building_name"),
+                                source_floor_name=lr.get("floor_name"),
+                                proposed_building_id=bid,
+                                proposed_floor_id=fid,
+                                match_method=lr.get("match_method"),
+                                building_exists=bool(bid and bid in bldg_meta),
+                                building_active=bool(bid and bldg_meta.get(bid)),
+                                floor_exists=f_info is not None,
+                                floor_active=bool(f_info and f_info[1]),
+                                floor_belongs_to_building=bool(f_info and bid and f_info[0] == bid),
+                                cross_source_support_count=pair_counts.get((bid, fid), 0) if (bid and fid) else 0,
+                            )
+                            lr["evaluation"] = ev.to_dict()
+
+                        # Scope mappings to the views and building/floor filters actually used in this query
+                        tbl_names_upper = " ".join(
+                            str(s.get("resolved_name") or s.get("name") or "").upper()
+                            for s in (enriched.get("source_tables") or [])
+                        )
+                        is_util_only = ("SV_UTILISATION" in tbl_names_upper or "OCCUPANCY" in tbl_names_upper) and (
+                            "SV_LEASING" not in tbl_names_upper and "SV_WORKPLACE" not in tbl_names_upper and "LEASE" not in tbl_names_upper
+                        )
+                        is_lease_only = ("SV_LEASING" in tbl_names_upper or "LEASE" in tbl_names_upper) and (
+                            "SV_UTILISATION" not in tbl_names_upper and "SV_WORKPLACE" not in tbl_names_upper and "OCCUPANCY" not in tbl_names_upper
+                        )
+                        if is_util_only:
+                            lrows = [r for r in lrows if (r.get("source_system") or "").upper() in {"DESK_INVENTORY", "SENSOR_READING", "SPACE_MASTER"}]
+                        elif is_lease_only:
+                            lrows = [r for r in lrows if (r.get("source_system") or "").upper() in {"LEASE_RECORDS", "LEASE_PDF_PARSED"}]
+
+                        sql_upper = (sql or "").upper()
+                        b_matches = [
+                            r for r in lrows
+                            if (r.get("building_name") and r["building_name"].upper() in sql_upper)
+                            or (r.get("building_id") and r["building_id"].upper() in sql_upper)
+                        ]
+                        if b_matches:
+                            lrows = b_matches
+                        f_matches = [
+                            r for r in lrows
+                            if (r.get("floor_name") and r["floor_name"].upper() in sql_upper)
+                            or (r.get("floor_id") and r["floor_id"].upper() in sql_upper)
+                        ]
+                        if f_matches:
+                            lrows = f_matches
+
                         enriched["ws2_mapping_lineage"] = {
-                            "available": True,
-                            "status": "OK",
-                            "validation_version": lrows[0].get("validation_version") or "ws2_mapping_v1",
+                            "available": bool(lrows),
+                            "used_in_query": bool(lrows),
+                            "status": "OK" if lrows else "No WS2 crosswalk mappings matched this query's scope.",
+                            "validation_version": (lrows[0].get("validation_version") if lrows else None) or "ws2_confidence_v2",
                             "mappings": lrows,
                         }
                     else:
                         enriched["ws2_mapping_lineage"] = {
                             "available": False,
-                            "status": "mapping provenance unavailable",
+                            "used_in_query": False,
+                            "status": "No WS2 crosswalk mappings found.",
                             "mappings": [],
                         }
                 except Exception as ws2_exc:
                     enriched["ws2_mapping_lineage"] = {
                         "available": False,
+                        "used_in_query": False,
                         "status": f"mapping provenance unavailable: {ws2_exc}",
                         "mappings": [],
                     }
+            else:
+                enriched["ws2_mapping_lineage"] = {
+                    "available": False,
+                    "used_in_query": False,
+                    "status": "WS2 crosswalk mappings / approvals are not used in this query.",
+                    "mappings": [],
+                }
 
     except Exception as exc:
         sf_errors.append(str(exc))

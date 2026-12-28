@@ -393,6 +393,55 @@ export function LineageModal({
     ? "Source Tables → Query Processing → Intermediate Tables → Final Output"
     : "Source Tables → Query Processing → Final Output";
 
+  const WS2_MAPPED_COLUMNS = new Set([
+    "BUILDING_ID",
+    "BUILDING_NAME",
+    "FLOOR_ID",
+    "FLOOR_NAME",
+    "PROPERTY_CODE",
+    "ENRICHED_FLOOR_REF",
+    "SOURCE_CODE",
+    "SOURCE_FLOOR_CODE",
+  ]);
+  const isWs2MappedColumn = (colName: string) =>
+    WS2_MAPPED_COLUMNS.has(String(colName || "").trim().toUpperCase());
+
+  const ws2Mappings = lineage?.ws2_mapping_lineage?.available
+    ? lineage.ws2_mapping_lineage.mappings || []
+    : [];
+  const ws2Summary = useMemo(() => {
+    if (!ws2Mappings.length) return null;
+    const blocked = ws2Mappings.find(
+      (m) => m.evaluation?.hard_gate_failed || m.approval_status === "REJECTED"
+    );
+    if (blocked) {
+      return { label: "Blocked", cls: "bg-rose-100 text-rose-800 border-rose-300", sample: blocked };
+    }
+    const review = ws2Mappings.find(
+      (m) =>
+        m.approval_status === "PENDING" ||
+        (m.evaluation?.overall_confidence != null && m.evaluation.overall_confidence < 90)
+    );
+    if (review) {
+      const sc = review.evaluation?.overall_confidence;
+      return {
+        label: sc != null ? `Review ${sc.toFixed(0)}%` : "Review",
+        cls: "bg-amber-100 text-amber-800 border-amber-300",
+        sample: review,
+      };
+    }
+    const first = ws2Mappings[0];
+    const sc = first.evaluation?.overall_confidence ?? first.confidence_score;
+    return {
+      label: sc != null ? `${sc.toFixed(0)}%` : "Approved",
+      cls: "bg-emerald-100 text-emerald-800 border-emerald-300",
+      sample: first,
+    };
+  }, [ws2Mappings]);
+
+  const selectedColName = selectedColId ? selectedColId.split("::")[1] || "" : "";
+  const showWs2ColDetails = Boolean(selectedColId && isWs2MappedColumn(selectedColName) && ws2Summary);
+
   const renderColRows = (
     tableId: string,
     items: LineageColumnItem[],
@@ -438,6 +487,14 @@ export function LineageModal({
                 }`}
               >
                 {item.type}
+              </span>
+            )}
+            {ws2Summary && isWs2MappedColumn(item.name) && (
+              <span
+                title="WS2 Canonical Mapping Confidence"
+                className={`text-[9.5px] px-1.5 py-0.5 rounded border font-sans font-semibold ${ws2Summary.cls}`}
+              >
+                {ws2Summary.label}
               </span>
             )}
             {showFx && item.is_derived && (
@@ -949,6 +1006,63 @@ export function LineageModal({
                       </div>
                     ))}
                   </>
+                ) : showWs2ColDetails && ws2Summary ? (
+                  <>
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-brand-700">
+                      WS2 Mapping Confidence · {selectedColName}
+                    </div>
+                    {(() => {
+                      const m = ws2Summary.sample;
+                      const ev = m.evaluation;
+                      const fmt = (v: number | null | undefined) =>
+                        v != null ? `${v.toFixed(1)}%` : "Not evaluated";
+                      return (
+                        <div className="space-y-2 pt-0.5">
+                          <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px]">
+                            <span>
+                              <strong className="text-slate-700">Mapping:</strong>{" "}
+                              <span className="font-mono">
+                                {m.source_system}/{m.source_code} &rarr; {m.building_name || m.building_id} / {m.floor_name || m.floor_id || "?"}
+                              </span>
+                            </span>
+                            <span>
+                              <strong className="text-slate-700">Method:</strong> {m.match_method || "—"}
+                            </span>
+                            <span>
+                              <strong className="text-slate-700">Status:</strong> {m.approval_status || "—"}
+                            </span>
+                            <span>
+                              <strong className="text-slate-700">Overall Confidence:</strong>{" "}
+                              {ev?.overall_confidence != null ? `${ev.overall_confidence.toFixed(2)}%` : "Not evaluated"}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                            <div className="rounded bg-slate-50 border border-slate-200 px-2 py-1">
+                              <span className="text-slate-500">Mapping Evidence (40%):</span>{" "}
+                              <strong className="text-slate-800">{fmt(ev?.mapping_evidence)}</strong>
+                            </div>
+                            <div className="rounded bg-slate-50 border border-slate-200 px-2 py-1">
+                              <span className="text-slate-500">Source Validity (20%):</span>{" "}
+                              <strong className="text-slate-800">{fmt(ev?.source_validity)}</strong>
+                            </div>
+                            <div className="rounded bg-slate-50 border border-slate-200 px-2 py-1">
+                              <span className="text-slate-500">Cross-Source (25%):</span>{" "}
+                              <strong className="text-slate-800">{fmt(ev?.cross_source_consistency)}</strong>
+                            </div>
+                            <div className="rounded bg-slate-50 border border-slate-200 px-2 py-1">
+                              <span className="text-slate-500">Semantic Integrity (15%):</span>{" "}
+                              <strong className="text-slate-800">{fmt(ev?.semantic_integrity)}</strong>
+                            </div>
+                          </div>
+                          {ev?.failed_checks && ev.failed_checks.length > 0 && (
+                            <div className="text-[11px] text-rose-700 font-medium">
+                              Validation failures: {ev.failed_checks.join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </>
                 ) : (
                   <>
                     <div className="text-[10.5px] font-semibold uppercase tracking-wider text-brand-700">
@@ -992,99 +1106,64 @@ export function LineageModal({
               </div>
 
               {/* Actual SQL Query (collapsible) */}
-              {lineage?.ws2_mapping_lineage && (
-                <details open className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                  <summary className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 cursor-pointer text-[11px] font-semibold uppercase tracking-wider text-brand-700 flex items-center justify-between select-none">
-                    <span>
-                      WS2 Mapping Provenance &amp; Confidence ({lineage.ws2_mapping_lineage.validation_version || "ws2_mapping_v1"})
+              {/* Visual Semantic View Lineage Flow */}
+              <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-emerald-50/40 px-4 py-3">
+                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                    Semantic View Data Lineage Flow
+                  </div>
+                  <div className="text-[10.5px] text-slate-500 font-mono">
+                    {lineage?.source_tables?.length ?? 0} source(s) · {lineage?.ctes?.length ?? 0} CTE(s) · {lineage?.joins?.length ?? 0} join(s) · {lineage?.output?.columns?.length ?? 0} output col(s)
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-medium text-slate-700">
+                    1. Raw &amp; Curated Sources
+                  </span>
+                  <span className="text-slate-400 font-bold">&rarr;</span>
+                  <span className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 font-medium text-blue-800">
+                    2. WS2 Canonical Reference (Crosswalk)
+                  </span>
+                  <span className="text-slate-400 font-bold">&rarr;</span>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 font-medium text-emerald-800">
+                    3. Semantic View (SV_*)
+                  </span>
+                  <span className="text-slate-400 font-bold">&rarr;</span>
+                  <span className="px-2.5 py-1 rounded-lg bg-brand-50 border border-brand-200 font-medium text-brand-800">
+                    4. Query Output ({activeRec?.row_count ?? 0} rows)
+                  </span>
+                </div>
+                {lineage?.ws2_mapping_lineage?.available && lineage.ws2_mapping_lineage.mappings.length > 0 ? (
+                  <div className="mt-2.5 pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-semibold text-slate-500 mr-1">
+                      Query-Scoped Canonical Mappings ({lineage.ws2_mapping_lineage.mappings.length}):
                     </span>
-                    <span className="text-[10.5px] font-medium text-slate-500">
-                      {lineage.ws2_mapping_lineage.available
-                        ? `${lineage.ws2_mapping_lineage.mappings.length} active mappings`
-                        : lineage.ws2_mapping_lineage.status}
-                    </span>
-                  </summary>
-                  {lineage.ws2_mapping_lineage.available && lineage.ws2_mapping_lineage.mappings.length > 0 ? (
-                    <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {lineage.ws2_mapping_lineage.mappings.slice(0, 12).map((m) => {
-                        const needsSteward =
-                          (m.confidence_score != null && m.confidence_score < 90) ||
-                          m.approval_status === "PENDING_REVIEW";
-                        const baseScore = m.confidence_score ?? 0;
-                        const s = m.source_validation_score ?? baseScore;
-                        const mm = m.mapping_validation_score ?? baseScore;
-                        const x = m.consistency_score ?? baseScore;
-                        const v = m.semantic_validation_score ?? baseScore;
-                        return (
-                        <div
+                    {lineage.ws2_mapping_lineage.mappings.slice(0, 6).map((m) => {
+                      const score = m.evaluation?.overall_confidence ?? m.confidence_score;
+                      return (
+                        <span
                           key={`${m.source_system}::${m.source_code}`}
-                          className={`rounded-lg border p-2.5 text-xs space-y-1 ${
-                            needsSteward
-                              ? "border-amber-300 bg-amber-50/50"
-                              : "border-slate-200 bg-slate-50"
-                          }`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono font-semibold text-slate-800">
-                              {m.source_system} / {m.source_code} &rarr; {m.building_id} / {m.floor_id}
-                            </span>
-                            <div className="relative group inline-block">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-help ${
-                                  needsSteward
-                                    ? "bg-amber-100 text-amber-800 border-amber-300"
-                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                }`}
-                              >
-                                {m.approval_status} ({m.confidence_score != null ? m.confidence_score.toFixed(2) : "N/A"})
-                              </span>
-                              <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-30 w-64 rounded-lg bg-slate-900 text-slate-100 p-2.5 shadow-xl text-[11px] space-y-1">
-                                <div className="font-semibold text-emerald-300">
-                                  Confidence Formula (ws2_mapping_v1)
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>S (Source, 20%):</span>
-                                  <span className="font-mono">0.20 × {s} = {(0.2 * s).toFixed(1)}</span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>M (Match, 35%):</span>
-                                  <span className="font-mono">0.35 × {mm} = {(0.35 * mm).toFixed(1)}</span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>X (Cross-src, 25%):</span>
-                                  <span className="font-mono">0.25 × {x} = {(0.25 * x).toFixed(1)}</span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>V (Valid, 20%):</span>
-                                  <span className="font-mono">0.20 × {v} = {(0.2 * v).toFixed(1)}</span>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                          {needsSteward && (
-                            <div className="text-[11px] font-medium text-amber-800">
-                              Steward Approval Required (score &lt; 90 or pending review)
-                            </div>
-                          )}
-                          <div className="text-[11px] text-slate-600">
-                            {m.match_method} · S:{m.source_validation_score ?? "-"} · M:{m.mapping_validation_score ?? "-"} · X:{m.consistency_score ?? "-"} · V:{m.semantic_validation_score ?? "-"}
-                          </div>
-                          {m.reviewed_by && (
-                            <div className="text-[11px] text-brand-700">
-                              Steward: {m.reviewed_by} ({m.reviewed_at || ""})
-                            </div>
-                          )}
-                        </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="p-3 text-xs text-slate-500">
-                      {lineage.ws2_mapping_lineage.status || "mapping provenance unavailable"}
-                    </div>
-                  )}
-                </details>
-              )}
+                          <span className="font-medium">{m.source_system}/{m.source_code}</span>
+                          <span className="text-emerald-600 font-bold">&rarr;</span>
+                          <span className="font-semibold text-slate-900">
+                            {m.building_name || m.building_id} / {m.floor_name || m.floor_id || "?"}
+                          </span>
+                          <span className="text-emerald-700 font-semibold">
+                            ({score != null ? `${score.toFixed(1)}%` : "Unavailable"})
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="mt-2.5 pt-2 border-t border-slate-200/80 text-[11px] text-slate-500">
+                    <strong>WS2 Approvals / Crosswalk Mappings:</strong>{" "}
+                    {lineage?.ws2_mapping_lineage?.status || "Not used in this query."}
+                  </div>
+                )}
+              </div>
 
               {activeRec?.sql && (
                 <details className="rounded-xl border border-slate-200 bg-white overflow-hidden">
