@@ -148,3 +148,15 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - **Fixed:** Legal was told that no Tower A floors were under 50% utilised, because hidden rows looked like an empty result. Queries on fields a role may not see are now refused before they run, so the answer states the restriction.
    - Added Quick Demo Case `09` (`Regional Access Check (EMEA)`, `LEASE-6002`): restricted for the APAC personas, answered for WS1 and WS5.
    - Confirmed WS1 and WS5 read all data in every region, and added both roles to `verify_persona_scopes.py`.
+
+---
+
+## 2026-12-28 — Bulk Lease Promotion (`104` Active Leases) & 10 Realistic Demo Cases
+
+1. **Promoted All 100 Bulk Leases Into Structured & Semantic Layers (`ws3_data_freshness/sql/09_sync_bulk_leases_to_raw.sql`)**
+   - Ran idempotent `MERGE` scripts promoting `LEASE-6001`–`LEASE-6100` from `CURATED.DT_LEASE_DOCUMENTS_STRUCTURED` into `RAW.LEASE_RECORDS` (`106` total rows) and mirroring their `LOCATION_CROSSWALK` rows under `SOURCE_SYSTEM = 'LEASE_RECORDS'`.
+   - Refreshed `CURATED.DT_LEASES_CURRENT` (`104` active leases, `0` expired) and verified **104 / 104** resolve cleanly through `REFERENCE.V_LEASES_CURRENT_RESOLVED`, `SEMANTIC.SV_LEASING`, and `SEMANTIC.SV_WORKPLACE` across **15 global buildings** (`APAC`, `EMEA`, `AMER`).
+   - Verified WS5 Row Access Policy enforcement automatically scopes `ROLE_PERSONA_LEADERSHIP_APAC` to its **`55 / 104`** APAC leases.
+2. **Global Portfolio Context & 10 Executive Demo Cases (`local_trial_agent.py`, `Sidebar.tsx`)**
+   - Updated `_SYSTEM_INSTRUCTION` with all 15 global buildings and explicit `CURRENCY_CODE` grouping guidance so global currencies (`AUD`, `JPY`, `HKD`, `SGD`, `NZD`, `CHF`, `GBP`, `EUR`, `AED`, `USD`, `CAD`) are never summed together incorrectly.
+   - Upgraded `Quick Demo Cases` in `Sidebar.tsx` to **10 realistic cases (`10`–`01`)** covering regional rollups, Tower A utilisation, core cost vs. desks, APAC bulk leases (`Viaduct Harbour Precinct`, `Quay Quarter Commercial`), EMEA/AMER expiries (`Bishopsgate Exchange Tower`, `Hudson Yards North Spire`), `LEASE-5001` escalation clauses, `LEASE-6002` regional access check (`EMEA`), restricted lease RAP check, badge privacy refusal, and prompt-injection defense.
