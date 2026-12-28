@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   BarChart3,
-  Building2,
   Database,
   KeyRound,
   MessageSquarePlus,
@@ -23,13 +22,6 @@ export const DEMO_PROMPTS: Array<{
     floor: "10",
     prompt:
       "How many active leases and distinct buildings do we have in each region (APAC, EMEA, AMER)?",
-  },
-  {
-    label: "Regional Access Check (EMEA)",
-    tag: "Security",
-    floor: "04",
-    prompt:
-      "What are the early termination terms and expiry date for LEASE-6002 (Bahnhofstrasse Heritage Haus)?",
   },
   {
     label: "Underutilised Floors & Rent",
@@ -67,11 +59,11 @@ export const DEMO_PROMPTS: Array<{
       "Summarize the rent review and annual escalation terms for LEASE-5001, including how fresh the underlying data is.",
   },
   {
-    label: "LEASE-6002 Clause Lookup",
-    tag: "Analytics",
+    label: "Regional Access Check (EMEA)",
+    tag: "Security",
     floor: "04",
     prompt:
-      "Summarize the key rent, term, and renewal terms for LEASE-6002 at Bahnhofstrasse Heritage Haus.",
+      "What are the early termination terms and expiry date for LEASE-6002 (Bahnhofstrasse Heritage Haus)?",
   },
   {
     label: "Restricted Lease Access Check",
@@ -159,8 +151,12 @@ export function Sidebar({
       {/* Brand Header + Minimal Digital Floor Readout */}
       <div className="relative z-10 px-4 py-3.5 border-b border-slate-700/60 bg-slate-950/35 backdrop-blur-sm flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 flex items-center justify-center shadow-sm ring-1 ring-white/15 shrink-0">
-            <Building2 className="w-4.5 h-4.5 text-white" />
+          <div className="w-9 h-9 rounded-lg bg-white flex items-center justify-center shadow-sm ring-1 ring-white/20 p-1 shrink-0 overflow-hidden">
+            <img
+              src="/wissen-logo.png"
+              alt="Wissen logo"
+              className="w-full h-full object-contain"
+            />
           </div>
           <div className="min-w-0">
             <div className="text-[13.5px] font-semibold text-white tracking-tight truncate">
