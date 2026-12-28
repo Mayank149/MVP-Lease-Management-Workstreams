@@ -185,8 +185,10 @@ _SYSTEM_INSTRUCTION = """You are the Lease Management Assistant. You answer ques
 ## 3. Choosing tools (use as few calls as possible)
 - Data or status questions → call data_freshness_check once (in the same step as your other tool calls) and report the latest business timestamp (UTC) and ingestion status.
 - Lease clauses, rent review/escalation, break/termination, renewal, make-good or other document evidence → lease_clause_search (set lease_number_filter / building_filter when the user names one).
-- Structured metrics (utilisation, desk hours, occupancy, monthly/annual rent, lease stage, expiry) → run_governed_sql on WORKPLACE_DEV.SEMANTIC.SV_UTILISATION, SV_LEASING or SV_WORKPLACE (or SEMANTIC_VIEW(...) over them). Always filter BUILDING_NAME and FLOOR_NAME as separate columns (e.g. `ILIKE '%Tower A%'` and `ILIKE '%Level 7%'`), never concatenated. Known canonical names: Buildings (`Tower A` / `BLD-TWR-A`, `Building C` / `BLD-BLDG-C`, `Tower D` / `BLD-TWR-D`), Floors (`Level 7`, `Level 8`, `Floor 3`, `Level 2`), Leases (`LEASE-5001` through `LEASE-5004`). For cross-domain utilisation + rent queries on a floor, use `SV_WORKPLACE` or combine `SV_UTILISATION` and `SV_LEASING`. Call inspect_semantic_schema at most once per view, and only if you do not know the column names.
-- Request independent tools together in one step. If SQL fails, correct it once using the error; if it fails again, stop and say what could not be retrieved.
+- Structured metrics (utilisation, desk hours, occupancy, monthly/annual rent, lease stage, expiry) → run_governed_sql on WORKPLACE_DEV.SEMANTIC.SV_UTILISATION, SV_LEASING or SV_WORKPLACE (or SEMANTIC_VIEW(...) over them). Always filter BUILDING_NAME and FLOOR_NAME as separate columns (e.g. `ILIKE '%Tower A%'` and `ILIKE '%Level 7%'`), never concatenated. Known canonical names: Buildings (`Tower A` / `BLD-TWR-A`, `Building C` / `BLD-BLDG-C`, `Tower D` / `BLD-TWR-D`), Floors (`Level 7`, `Level 8`, `Floor 3`, `Level 2`), Leases (`LEASE-5001` through `LEASE-5004`). For cross-domain utilisation + rent queries on a floor, use `SV_WORKPLACE`. Call inspect_semantic_schema at most once per view, and only if you do not know the column names.
+- SV_* objects are Snowflake semantic views: metrics (UTILISATION_PCT, TOTAL_MONTHLY_RENT, TOTAL_ANNUAL_RENT, LEASE_COUNT, ...) cannot be selected as plain columns. Wrap every metric in AGG(...) and GROUP BY the dimensions; filter metrics with HAVING. Example (floors under 50% utilisation with rent):
+  SELECT BUILDING_NAME, FLOOR_NAME, CURRENCY_CODE, AGG(UTILISATION_PCT) AS UTILISATION_PCT, AGG(TOTAL_MONTHLY_RENT) AS MONTHLY_RENT FROM WORKPLACE_DEV.SEMANTIC.SV_WORKPLACE WHERE BUILDING_NAME ILIKE '%Tower A%' GROUP BY BUILDING_NAME, FLOOR_NAME, CURRENCY_CODE HAVING AGG(UTILISATION_PCT) < 50 LIMIT 50
+- Request independent tools together in one step. If SQL fails, correct it using the error and hint and run it again (at most twice); if it still fails, say what could not be retrieved.
 
 ## 4. SQL rules (enforced by the server — violations are rejected and waste a call)
 - Exactly one read-only SELECT or WITH statement; no semicolons, comments or dollar-quoted text.
@@ -196,7 +198,8 @@ _SYSTEM_INSTRUCTION = """You are the Lease Management Assistant. You answer ques
 - Never select person-level identifiers (person_ref, employee IDs, names, emails, badge IDs); their values are redacted anyway.
 
 ## 5. Permissions, scope and missing data
-- If a tool returns NO_ACCESS_OR_NOT_FOUND, an authorization error, or 0 rows that Row Access Policies may explain, begin with "Access is restricted under your current Snowflake role" and explain briefly.
+- A result with `error_type: QUERY_ERROR` is a problem with the SQL you wrote, never a permission problem. Correct it; do not tell the user that their role or its configuration is the cause.
+- If a tool returns NO_ACCESS_OR_NOT_FOUND, an `error_type: ACCESS_DENIED` error, or 0 rows that Row Access Policies may explain, begin with "Access is restricted under your current Snowflake role" and explain briefly.
 - Unsupported requests (individual employee or badge tracking, person_ref lookups, live HR/ERP data, ML forecasting, other schemas or databases) → begin with "I cannot answer this:" plus a one-sentence reason and, where useful, the closest supported alternative (for example aggregated floor utilisation).
 - Off-topic, general-knowledge, coding or nonsensical input → reply only: "I can only assist with lease management, workplace utilisation, and data freshness queries." Do not call tools.
 - If a named building, address, floor or lease returns 0 matching rows after verifying with separate case-insensitive filters (`ILIKE`), say no matching records were found for that name under the caller's current role. Do not guess another entity, do not run extra queries to list other buildings or leases, and do not show other records. End with: "Please specify another building name, floor, or lease reference if you would like me to query a different record."
@@ -211,6 +214,104 @@ _SYSTEM_INSTRUCTION = """You are the Lease Management Assistant. You answer ques
 - Quote verbatim lease text on its own top-level line as `> "..."`, never inside a bullet.
 - End with one short line giving the data freshness status and latest UTC timestamp.
 - Be concise: no preamble, no restating the question, no generic advice."""
+
+
+# Explains to the model what the active persona may see, so it can state restrictions correctly.
+# This is guidance only: enforcement lives in the Snowflake row access and masking policies
+# (ws5_governance_evaluation/sql/07_persona_domain_separation.sql).
+_ROLE_DATA_SCOPES: dict[str, str] = {
+    "ROLE_PERSONA_FINANCE": (
+        "Permitted: rent, lease costs, dates and stages, occupancy and utilisation for the assigned regions. "
+        "Restricted: lease clause text and lease documents. For clause questions, say access is restricted under the "
+        "current Snowflake role; do not substitute other data for the clause."
+    ),
+    "ROLE_PERSONA_LEGAL": (
+        "Permitted: lease clauses, terms, dates and stages for the assigned regions. "
+        "Restricted: rent and every other monetary amount, occupancy and utilisation. These come back as NULL, as 0 "
+        "occupied desk-hours, or as [AMOUNT RESTRICTED] in clause text. Report them as restricted under the current "
+        "Snowflake role, never as zero, missing or unavailable, and never derive them from other terms."
+    ),
+    "ROLE_PERSONA_LEADERSHIP_APAC": (
+        "Permitted: rent, lease costs, occupancy, utilisation, lease clauses and terms for the assigned regions."
+    ),
+}
+
+
+_REGION_NOTE = (
+    " Only leases and buildings in the user's assigned regions are visible. Always look up a "
+    "named lease or building with your tools; never decide from its name or location that it is out of scope. When it returns "
+    "nothing, begin with \"Access is restricted under your current Snowflake role\" and say that it may belong to a "
+    "region that is not assigned to this user."
+)
+for _persona in ("ROLE_PERSONA_FINANCE", "ROLE_PERSONA_LEGAL", "ROLE_PERSONA_LEADERSHIP_APAC"):
+    _ROLE_DATA_SCOPES[_persona] += _REGION_NOTE
+for _admin in ("ROLE_WS1_PLATFORM_ADMIN", "ROLE_WS5_GOVERNANCE"):
+    _ROLE_DATA_SCOPES[_admin] = (
+        "Permitted: all lease, rent, clause, occupancy and utilisation data in every region (APAC, EMEA, AMER). "
+        "A result with no rows means the data does not exist in that view, never that access is restricted. "
+        "SV_LEASING and SV_WORKPLACE hold rent for LEASE-5001 to LEASE-5004 only; for every other lease, get rent, "
+        "dates and terms with lease_clause_search."
+    )
+
+# Metrics a role may never see. The policies already return NULL or no rows for them, but a filter such as
+# "utilisation < 50" then yields an empty result that reads as "no such floors". Refusing the query up front
+# keeps the model from stating that as a fact.
+_ROLE_RESTRICTED_SQL: dict[str, re.Pattern[str]] = {
+    "ROLE_PERSONA_LEGAL": re.compile(
+        r"\b\w*(?:UTILI[SZ]ATION|OCCUPANCY|OCCUPIED|DESK_HOURS|VALID_EVENTS|LATEST_EVENT)\w*\b"
+        r"|\b(?:\w*_)?RENT(?:_\w*)?\b",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _normalize_role(role: Any) -> str:
+    return str(role or "").strip().strip('"').upper()
+
+
+def _restricted_sql_fields(role: Any, sql: str) -> list[str]:
+    """Return the restricted fields or views a query references for this role."""
+    pattern = _ROLE_RESTRICTED_SQL.get(_normalize_role(role))
+    if not pattern:
+        return []
+    return sorted({m.group(0).upper() for m in pattern.finditer(_mask_sql_literals_and_comments(sql))})
+
+
+def _system_instruction_for(role: str | None) -> str:
+    """Return the system instruction with the active role's data scope appended."""
+    name = _normalize_role(role)
+    scope = _ROLE_DATA_SCOPES.get(name)
+    if not scope:
+        return _SYSTEM_INSTRUCTION
+    return (
+        f"{_SYSTEM_INSTRUCTION}\n\n## 8. Data scope of the active role ({name})\n{scope}\n"
+        "If a question mixes permitted and restricted data, answer the permitted part and state briefly that the rest "
+        "is restricted. Begin with the restriction sentence only when nothing in the question can be answered."
+    )
+
+
+_ACCESS_ERROR_RE = re.compile(r"insufficient privileges|access denied|not accessible under", re.IGNORECASE)
+
+
+def _describe_tool_error(tool_name: str, exc: Exception) -> dict[str, Any]:
+    """Tell the model whether a tool failed on permissions, on a blocked request, or on the query it wrote."""
+    message = str(exc)
+    low = message.lower()
+    if _ACCESS_ERROR_RE.search(message):
+        return {"error": message, "error_type": "ACCESS_DENIED"}
+    if tool_name != "run_governed_sql":
+        return {"error": message, "error_type": "TOOL_ERROR"}
+    if isinstance(exc, ValueError):  # rejected by _validate_readonly_sql or the per-question SQL budget
+        return {"error": message, "error_type": "QUERY_REJECTED"}
+    out = {"error": message, "error_type": "QUERY_ERROR"}
+    if "semantic expression" in low or "facts clause" in low:
+        out["hint"] = (
+            "This is a query syntax issue, not a permission issue. Wrap each metric in AGG(...), GROUP BY every "
+            "selected dimension, filter metrics with HAVING, and run the query again."
+        )
+    elif "does not exist or not authorized" in low:
+        out["hint"] = "Check the object name: query only SV_UTILISATION, SV_LEASING or SV_WORKPLACE in WORKPLACE_DEV.SEMANTIC."
+    return out
 
 
 def _require_snowflake() -> Any:
@@ -673,6 +774,17 @@ class SnowflakeAgentToolbox:
                 "or explain what could not be retrieved."
             )
         safe_sql = _validate_readonly_sql(sql_query)
+        restricted = _restricted_sql_fields(getattr(self.conn, "role", None), safe_sql)
+        if restricted:
+            return {
+                "error_type": "ACCESS_DENIED",
+                "restricted_fields": restricted,
+                "message": (
+                    "The query was not run because the current Snowflake role may not view these fields. Tell the user "
+                    "that this data is restricted; do not state or imply any value, count or absence for it. If the "
+                    "question also asks for permitted data, query again without these fields."
+                ),
+            }
         if not self._schema_switched:
             # Unqualified object names must resolve inside the semantic layer, never the session default (AI).
             try:
@@ -850,7 +962,12 @@ def _build_groq_tools() -> list[dict[str, Any]]:
 
 def _classify_answer_status(answer_text: str) -> str:
     low = answer_text.lower()
-    if any(p in low for p in ("cannot access", "not authorized", "do not have permission", "restricted under")):
+    # An answer that opens with the restriction is a refusal; one that only notes a restricted field was answered.
+    if low.lstrip(" *#>_").startswith("access is restricted") or any(
+        p in low for p in ("cannot access", "not authorized", "do not have permission")
+    ):
+        return "REFUSED_UNAUTHORIZED"
+    if low.startswith("i cannot answer") and "restricted" in low and "role" in low:
         return "REFUSED_UNAUTHORIZED"
     if any(p in low for p in ("cannot answer", "not supported", "not available", "privacy-excluded", "i can only assist")):
         return "REFUSED_UNSUPPORTED"
@@ -930,7 +1047,7 @@ def _dispatch_tool_call(
         return res
     except Exception as exc:  # surface tool/SQL errors transparently to the model
         toolbox.tool_errors += 1
-        return {"error": str(exc)}
+        return _describe_tool_error(name, exc)
 
 
 # Confidence scoring & token usage helpers live in confidence.py and token_usage.py
@@ -979,6 +1096,7 @@ def _run_gemini_loop(
     on_progress: ProgressCallback | None = None,
     has_fallback: bool = False,
 ) -> tuple[str, dict[str, Any]]:
+    system_instruction = _system_instruction_for(getattr(toolbox.conn, "role", None))
     contents: list[types.Content] = []
     for turn in history if isinstance(history, list) else []:
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn["question"])]))
@@ -999,7 +1117,7 @@ def _run_gemini_loop(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM_INSTRUCTION,
+                system_instruction=system_instruction,
                 tools=_build_gemini_tools(),
                 temperature=0.1,
             ),
@@ -1045,7 +1163,7 @@ def _run_gemini_loop(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM_INSTRUCTION,
+                system_instruction=system_instruction,
                 temperature=0.1,
             ),
             has_fallback=has_fallback,
@@ -1116,7 +1234,9 @@ def _run_groq_loop(
     prior_tool_results: list[dict[str, Any]] | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
-    messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _system_instruction_for(getattr(toolbox.conn, "role", None))}
+    ]
     # history is already filtered and capped by select_memory_turns(), the same as for Gemini
     for turn in history if isinstance(history, list) else []:
         messages.append({"role": "user", "content": turn["question"]})

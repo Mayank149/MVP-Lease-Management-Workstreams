@@ -40,7 +40,7 @@ All WS4 objects reside in `WORKPLACE_DEV.AI` (owned by `ROLE_WS4_AGENTS`) and ar
 ### 2.2 WS5 · Mayank (Governance & Evaluation) -> WS4
 - **Row Access Policies on Lease Search (Section 6):**
   - WS5 attaches Row Access Policies onto `CURATED.DT_LEASE_CHUNKS` and `CURATED.DT_LEASES_CURRENT`.
-  - WS5's Row Access Policy on `DT_LEASE_CHUNKS` should allow `ROLE_WS3_DATA` / `ROLE_WS4_AGENTS` to index chunks, while filtering `ROLE_PERSONA_*` callers via `GOVERNANCE.LEGAL_ASSIGNMENT` / `USER_REGION`.
+  - WS5's Row Access Policy on `DT_LEASE_CHUNKS` should allow `ROLE_WS3_DATA` / `ROLE_WS4_AGENTS` to index chunks, while filtering `ROLE_PERSONA_*` callers via `GOVERNANCE.USER_REGION`.
   - Because `WORKPLACE_CONTEXT_AGENT` calls `SP_SEARCH_LEASE_CLAUSES` (`EXECUTE AS CALLER`), unauthorized callers are blocked automatically before any chunk reaches the LLM.
 - **Audit & Evaluation Traces (Section 4, Handoff 8):**
   - WS5 reads `WORKPLACE_DEV.AI.V_WS5_EVALUATION_EVIDENCE` (already granted `SELECT` to `ROLE_WS5_GOVERNANCE`) to populate `GOVERNANCE.ANSWER_LOG` and score evaluation cases.

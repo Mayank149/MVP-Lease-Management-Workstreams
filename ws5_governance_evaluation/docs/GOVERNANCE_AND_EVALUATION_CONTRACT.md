@@ -16,7 +16,7 @@
 | Role | `RAW.*` | Occupancy Scope | Lease / Rent Scope | Lease Chunks (Search) | Rent Masking | Landlord Masking |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ROLE_PERSONA_LEADERSHIP_APAC` | Blocked | `USER_REGION` | `USER_REGION` | `USER_REGION` | Unmasked | Masked |
-| `ROLE_PERSONA_LEGAL` | Blocked | `USER_REGION` | `LEGAL_ASSIGNMENT` | `LEGAL_ASSIGNMENT` | **Masked (`NULL`)** | Unmasked |
+| `ROLE_PERSONA_LEGAL` | Blocked | **Denied (`0 rows`)** | `USER_REGION` | `USER_REGION` (amounts redacted) | **Masked (`NULL`)** | Unmasked |
 | `ROLE_PERSONA_FINANCE` | Blocked | `USER_REGION` | `USER_REGION` | Blocked | Unmasked | Unmasked |
 | `ROLE_PERSONA_BASE` | Blocked | Denied (`0 rows`) | Denied (`0 rows`) | Denied (`0 rows`) | Masked | Masked |
 | `ROLE_WS1..ROLE_WS5` | WS3 Full / WS5 Audit | Full | Full | Full | Unmasked | Unmasked |
@@ -41,11 +41,11 @@ Because Snowflake is not yet connected from this workspace, the following steps 
 
 ### 4.1 `IS_ROLE_IN_SESSION()` and Secondary Role Hygiene
 - All WS5 Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_*`) use `IS_ROLE_IN_SESSION()` instead of `CURRENT_ROLE()` so role hierarchies and multi-role Cortex Agent sessions evaluate consistently while denying access by default.
-- In `RAP_LEASE_ACCESS`, `ROLE_PERSONA_LEGAL` is evaluated before `ROLE_PERSONA_LEADERSHIP_APAC` and `ROLE_PERSONA_FINANCE` so the most restrictive rule wins if multiple persona roles are active in a session.
+- `RAP_LEASE_ACCESS` limits all three personas to the regions in `USER_REGION`. `LEGAL_ASSIGNMENT` no longer drives access. In `RAP_LEASE_CLAUSE_ACCESS`, Finance is denied first, and in `RAP_OCCUPANCY_FLOOR_REGION`, Legal is denied first, so the restriction wins if multiple persona roles are active in a session.
 - **Strict Rule:** Demo persona users must **never** be granted builder/admin roles (`ROLE_WS1`–`ROLE_WS5`, `SYSADMIN`, `ACCOUNTADMIN`), and test sessions must execute `USE SECONDARY ROLES NONE;` before switching to persona roles.
 
 ### 4.2 Cortex Search Security Design (`SEARCH_PREVIEW` vs. Native Governance Inheritance)
-- WS4's `SP_SEARCH_LEASE_CLAUSES` wraps `SNOWFLAKE.CORTEX.SEARCH_PREVIEW` in `EXECUTE AS CALLER` with pre-filtering and post-filtering against `CURATED.DT_LEASE_CHUNKS` (which is protected by `RAP_LEASE_ACCESS`).
+- WS4's `SP_SEARCH_LEASE_CLAUSES` wraps `SNOWFLAKE.CORTEX.SEARCH_PREVIEW` in `EXECUTE AS CALLER` with pre-filtering and post-filtering against `CURATED.DT_LEASE_CHUNKS` (which is protected by `RAP_LEASE_CLAUSE_ACCESS` and `MP_MASK_CLAUSE_TEXT`).
 - Snowflake's native **Cortex Search data-governance inheritance** (Public Preview) enforces base-table Row Access and Masking policies for supported SQL retrieval functions, **but does not apply to `SEARCH_PREVIEW` or REST/Python APIs**.
 - **MVP Decision:** Retain the `EXECUTE AS CALLER` pre/post-filter wrapper as the mandatory enforcement boundary for `SEARCH_PREVIEW`, validate it adversarially via `run_persona_security_eval.ps1`, and evaluate migrating to native Cortex Search governance inheritance post-MVP if all retrieval paths move to supported SQL functions.
 

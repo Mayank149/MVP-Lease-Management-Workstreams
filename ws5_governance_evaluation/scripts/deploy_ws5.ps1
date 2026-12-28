@@ -7,7 +7,7 @@
     -FromStep / -ToStep ranges.
 .EXAMPLE
     .\ws5_governance_evaluation\scripts\deploy_ws5.ps1 -DryRun
-    .\ws5_governance_evaluation\scripts\deploy_ws5.ps1 -Connection "workplace_dev" -FromStep 0 -ToStep 6
+    .\ws5_governance_evaluation\scripts\deploy_ws5.ps1 -Connection "workplace_dev" -FromStep 0 -ToStep 7
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +15,7 @@ param(
     [ValidateSet("auto", "snow", "snowsql")]
     [string]$Tool = "auto",
     [int]$FromStep = 0,
-    [int]$ToStep = 6,
+    [int]$ToStep = 7,
     [switch]$DryRun
 )
 
@@ -63,7 +63,7 @@ foreach ($relPath in $FilesToRun) {
 if ($DryRun) {
     Write-Host ""
     Write-Host "[DRY RUN] All WS5 SQL modules verified locally. No Snowflake commands executed." -ForegroundColor Yellow
-    Write-Host "Note: Steps 00..06 run as ROLE_WS5_GOVERNANCE (requires Enterprise Edition for RAP/Masking/Tags)." -ForegroundColor Yellow
+    Write-Host "Note: Steps 00..07 run as ROLE_WS5_GOVERNANCE (requires Enterprise Edition for RAP/Masking/Tags)." -ForegroundColor Yellow
     exit 0
 }
 
@@ -77,7 +77,7 @@ if ($SelectedTool -eq "auto") {
     }
     else {
         Write-Host "[BLOCKED] Neither 'snow' nor 'snowsql' found in PATH." -ForegroundColor Red
-        Write-Host "Action: Run ws5_governance_evaluation/sql/*.sql in Snowsight in numerical order (00..06), or install Snowflake CLI (`winget install Snowflake.SnowflakeCLI`)." -ForegroundColor Yellow
+        Write-Host "Action: Run ws5_governance_evaluation/sql/*.sql in Snowsight in numerical order (00..07), or install Snowflake CLI (`winget install Snowflake.SnowflakeCLI`)." -ForegroundColor Yellow
         exit 1
     }
 }

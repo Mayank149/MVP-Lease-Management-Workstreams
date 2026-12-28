@@ -136,3 +136,15 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Fixed `ComparisonChart.tsx` to detect constant vs. varying non-numeric columns (moving shared values like `Tower A` to the subtitle and showing distinct labels like `Level 7` / `Level 8`) and scale percentage metrics honestly out of `0%–100%`.
    - Upgraded `MarkdownRenderer.tsx` citation popovers to render via `createPortal(..., document.body)` with `position: fixed` (fixing table overflow clipping) and simplified copy to plain-English Wikipedia-style summaries.
    - Refreshed and expanded `docs/images/` screenshots to include data visualization and low-confidence HITL review views.
+7. **Persona Data Access Fix (`ws5_governance_evaluation/sql/07_persona_domain_separation.sql`, `local_trial_agent.py`)**
+   - **Fixed:** Finance was told its role could not retrieve rent and utilisation. The role had access; the agent selected semantic view metrics without `AGG(...)` and reported the SQL error as a permission problem. The agent now has the correct query pattern, and tool errors are labelled `QUERY_ERROR`, `QUERY_REJECTED`, or `ACCESS_DENIED`.
+   - **Fixed:** Finance could read lease clause text. `DT_LEASE_CHUNKS` now uses `RAP_LEASE_CLAUSE_ACCESS`, and document text columns are masked.
+   - **Fixed:** Legal could read occupancy, utilisation, rent extracted from PDFs, and amounts inside clause text. Occupancy rows are now denied, extracted rent is masked, and `MP_MASK_CLAUSE_TEXT` redacts every monetary amount.
+   - Added `scripts/verify_persona_scopes.py` (live checks across the three personas) and `ws4_agents_search/scripts/test_role_scope.py`. Policies deployed to `WORKPLACE_DEV`.
+8. **Legal Access Switched to Region**
+   - Legal now sees clauses and terms for every lease in its assigned region (`USER_REGION`), the same rule as Finance and Leadership, instead of only leases listed in `LEGAL_ASSIGNMENT`. Rent, amounts, occupancy and utilisation remain restricted.
+   - Evaluation cases `EVAL-04`, `EVAL-11`, `EVAL-12`, `EVAL-19`, `EVAL-30` and the persona security harness now test an out-of-region lease (`LEASE-6002`, EMEA).
+9. **Legal Restriction Wording, Regional Demo Case & Admin Scope**
+   - **Fixed:** Legal was told that no Tower A floors were under 50% utilised, because hidden rows looked like an empty result. Queries on fields a role may not see are now refused before they run, so the answer states the restriction.
+   - Added Quick Demo Case `09` (`Regional Access Check (EMEA)`, `LEASE-6002`): restricted for the APAC personas, answered for WS1 and WS5.
+   - Confirmed WS1 and WS5 read all data in every region, and added both roles to `verify_persona_scopes.py`.

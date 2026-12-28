@@ -540,7 +540,7 @@ export default function App() {
                     </div>
                     <div className="text-xs text-slate-500 mt-1 leading-relaxed">
                       Clause retrieval respects Row Access Policies and
-                      LEGAL_ASSIGNMENT per user identity.
+                      the regions assigned to each user.
                     </div>
                   </div>
                   <div className="rounded-xl bg-white/75 backdrop-blur-md border border-slate-200/80 p-4 shadow-sm hover:bg-white/90 hover:shadow-md hover:border-brand-200 transition-all">
@@ -559,7 +559,7 @@ export default function App() {
 
                 {/* Starter Prompts */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {DEMO_PROMPTS.slice(0, 4).map((p) => (
+                  {DEMO_PROMPTS.filter((p) => p.tag === "Analytics").slice(0, 4).map((p) => (
                     <button
                       key={p.label}
                       type="button"

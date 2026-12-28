@@ -18,7 +18,7 @@ param(
     [ValidateSet("all", "baseline", "ws2_upgrade")]
     [string]$Phase = "all",
     [int]$FromStep = 0,
-    [int]$ToStep = 7,
+    [int]$ToStep = 8,
     [switch]$DryRun
 )
 
@@ -38,7 +38,7 @@ if ([string]::IsNullOrWhiteSpace($Connection)) {
     $Connection = $Config.DefaultConnection
 }
 
-if ($Phase -eq "ws2_upgrade" -and $FromStep -eq 0 -and $ToStep -eq 7) {
+if ($Phase -eq "ws2_upgrade" -and $FromStep -eq 0 -and $ToStep -eq 8) {
     $FromStep = 5
     $ToStep   = 6
 }

@@ -5,8 +5,7 @@
 --   1. Create Row Access Policies (RAPs) enforcing:
 --        - Regional entitlement (GOVERNANCE.USER_REGION) on REFERENCE.BUILDINGS
 --          and CURATED occupancy tables
---        - Legal lease-assignment entitlement (GOVERNANCE.LEGAL_ASSIGNMENT)
---          and regional scoping on CURATED lease tables, lease chunks
+--        - Regional scoping for all personas on CURATED lease tables, lease chunks
 --          (protecting Cortex Search via WS4 EXECUTE AS CALLER), and
 --          REFERENCE.LEASE_METADATA
 --   2. Preserve uninterrupted ETL, Dynamic Table refresh, Semantic modeling,
@@ -63,9 +62,9 @@ AS (FLOOR_REF_VAL STRING) RETURNS BOOLEAN ->
           OR IS_ROLE_IN_SESSION('ROLE_WS4_AGENTS')
           OR IS_ROLE_IN_SESSION('ROLE_WS5_GOVERNANCE')
         THEN TRUE
+        WHEN IS_ROLE_IN_SESSION('ROLE_PERSONA_LEGAL') THEN FALSE
         WHEN IS_ROLE_IN_SESSION('ROLE_PERSONA_LEADERSHIP_APAC')
           OR IS_ROLE_IN_SESSION('ROLE_PERSONA_FINANCE')
-          OR IS_ROLE_IN_SESSION('ROLE_PERSONA_LEGAL')
         THEN EXISTS (
             SELECT 1
             FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS cw
@@ -87,10 +86,7 @@ COMMENT = 'WS5: Enforces regional filtering directly on CURATED occupancy tables
 -- 3. RAP_LEASE_ACCESS (Attached to CURATED lease/chunk tables & LEASE_METADATA)
 --    - Builder/Admin roles: full access for ETL, Dynamic Tables, Search indexing
 --      (Demo persona users must NEVER be granted builder/admin roles.)
---    - ROLE_PERSONA_LEGAL (checked before Leadership/Finance so most restrictive
---      rule wins if multiple persona roles are active in session): strictly
---      filtered to GOVERNANCE.LEGAL_ASSIGNMENT
---    - ROLE_PERSONA_LEADERSHIP_APAC / FINANCE: filtered to assigned REGION(s)
+--    - ROLE_PERSONA_LEADERSHIP_APAC / FINANCE / LEGAL: filtered to assigned REGION(s)
 --    - Default: FALSE (deny by default)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE ROW ACCESS POLICY WORKPLACE_DEV.GOVERNANCE.RAP_LEASE_ACCESS
@@ -104,15 +100,9 @@ AS (LEASE_NUM_VAL STRING) RETURNS BOOLEAN ->
           OR IS_ROLE_IN_SESSION('ROLE_WS4_AGENTS')
           OR IS_ROLE_IN_SESSION('ROLE_WS5_GOVERNANCE')
         THEN TRUE
-        WHEN IS_ROLE_IN_SESSION('ROLE_PERSONA_LEGAL') THEN EXISTS (
-            SELECT 1
-            FROM WORKPLACE_DEV.GOVERNANCE.LEGAL_ASSIGNMENT AS la
-            WHERE la.USER_NAME = UPPER(TRIM(CURRENT_USER()))
-              AND la.IS_ACTIVE = TRUE
-              AND UPPER(TRIM(la.LEASE_ID)) = UPPER(TRIM(LEASE_NUM_VAL))
-        )
         WHEN IS_ROLE_IN_SESSION('ROLE_PERSONA_LEADERSHIP_APAC')
           OR IS_ROLE_IN_SESSION('ROLE_PERSONA_FINANCE')
+          OR IS_ROLE_IN_SESSION('ROLE_PERSONA_LEGAL')
         THEN EXISTS (
             SELECT 1
             FROM WORKPLACE_DEV.REFERENCE.LOCATION_CROSSWALK AS cw
@@ -128,7 +118,7 @@ AS (LEASE_NUM_VAL STRING) RETURNS BOOLEAN ->
         )
         ELSE FALSE
     END
-COMMENT = 'WS5: Enforces LEGAL_ASSIGNMENT for Legal and USER_REGION for Leadership/Finance using IS_ROLE_IN_SESSION; default deny.';
+COMMENT = 'WS5: Enforces USER_REGION for Leadership, Finance and Legal using IS_ROLE_IN_SESSION; default deny.';
 
 -- ----------------------------------------------------------------------------
 -- 4. Attach Row Access Policies Across REFERENCE & CURATED
@@ -161,6 +151,7 @@ ALTER TABLE WORKPLACE_DEV.CURATED.LEASE_STAGE_HISTORY
 ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASE_DOCUMENTS_STRUCTURED
     ADD ROW ACCESS POLICY WORKPLACE_DEV.GOVERNANCE.RAP_LEASE_ACCESS ON (LEASE_NUMBER);
 
+-- 07_persona_domain_separation.sql swaps this for RAP_LEASE_CLAUSE_ACCESS (Finance denied).
 ALTER TABLE WORKPLACE_DEV.CURATED.DT_LEASE_CHUNKS
     ADD ROW ACCESS POLICY WORKPLACE_DEV.GOVERNANCE.RAP_LEASE_ACCESS ON (LEASE_NUMBER);
 

@@ -18,6 +18,13 @@ export const DEMO_PROMPTS: Array<{
   prompt: string;
 }> = [
   {
+    label: "Regional Access Check (EMEA)",
+    tag: "Security",
+    floor: "09",
+    prompt:
+      "What are the early termination terms and expiry date for LEASE-6002 (Bahnhofstrasse Heritage Haus)?",
+  },
+  {
     label: "Underutilised Floors & Rent",
     tag: "Analytics",
     floor: "08",

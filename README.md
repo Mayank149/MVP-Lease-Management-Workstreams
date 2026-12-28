@@ -7,6 +7,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 **Key Capabilities Demonstrated:**
 - Natural-language analytical queries backed by governed SQL (`SV_UTILISATION`, `SV_LEASING`, `SV_WORKPLACE`) with automatic inline **Visual Comparison** bar charts and Wikipedia-style dotted-underline hover citations.
 - Identity-aware access control across 8 roles (WS1–WS5 + `Leadership APAC`, `Legal`, `Finance`) via a custom **RoleSelector** popover enforced identically on SQL and lease clause search.
+  - `Finance`: rent and utilisation, no lease clauses. `Legal`: clauses and terms, no rent or utilisation. `Leadership APAC`: all three. Each persona sees only leases in its assigned region.
 - **Human-in-the-Loop (HITL)** low-confidence review workflow: verify (`Looks Right`), retry up to 3 attempts with alternative retrieval strategies, or **Flag Issue** (`HITL_FLAGGED` badge in Audit & Feedback Logs).
 - Live data freshness exposure with single human-readable status & age badges (e.g. `MIXED_FRESHNESS (8d old)`), interactive column-level SVG SQL Query Lineage, Gemini primary + Groq fallback orchestration, persistent `GOVERNANCE.ANSWER_LOG` & `FEEDBACK_LOG` review drawers with **one-click CSV export** (restricted to `GUNA` and `MAYANK`), and repeatable 30-case evaluation.
 
@@ -127,7 +128,7 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## WS5: Governance and Evaluation (Mayank Bansal)
 
-**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), persists auditable runs and LLM provider/model info in `ANSWER_LOG` and `FEEDBACK_LOG`, and powers a 30-case evaluation suite plus a live **Metrics** Scorecard (`V_MODEL_ACCURACY_SCORECARD`).
+**30-Second Summary:** Enforces cross-cutting security, auditability, and repeatable testing in `WORKPLACE_DEV.GOVERNANCE`. Maps normalized `UPPER(TRIM(CURRENT_USER()))` identities to regions (`USER_REGION`) and leases (`LEGAL_ASSIGNMENT`), applies `IS_ROLE_IN_SESSION()` Row Access Policies (`RAP_REGION_ACCESS`, `RAP_OCCUPANCY_FLOOR_REGION`, `RAP_LEASE_ACCESS`, `RAP_LEASE_CLAUSE_ACCESS`) and Masking Policies (`MP_MASK_RENT_*`, `MP_MASK_PERSON_REF`), persists auditable runs and LLM provider/model info in `ANSWER_LOG` and `FEEDBACK_LOG`, and powers a 30-case evaluation suite plus a live **Metrics** Scorecard (`V_MODEL_ACCURACY_SCORECARD`).
 
 - **Key Components:** `ROLE_PERMISSION_MATRIX`, `USER_REGION`, `LEGAL_ASSIGNMENT`, `DATA_CLASSIFICATION`, classification tags, Row Access & Masking Policies, `ANSWER_LOG`, `FEEDBACK_LOG`, `RETENTION_POLICY_CONFIG`, `EVALUATION_CASES` (20 M2 + 10 M4/edge cases), `V_MODEL_ACCURACY_SCORECARD`, `SP_RUN_EVALUATION_SUITE`, `SP_RUN_SECURITY_BYPASS_TESTS`, and `scripts/run_persona_security_eval.ps1`.
 - **Execution Order & File Guide:** See [ws5_governance_evaluation/README.md](ws5_governance_evaluation/README.md) (`00`–`06`, `90`).
