@@ -124,7 +124,7 @@ export function Ws2ApprovalsDrawer({ open, activeRole, onClose }: Ws2ApprovalsDr
       <div className="w-full max-w-5xl bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">WS2 Mapping Explorer &amp; Steward Approvals</h2>
+            <h2 className="text-base font-semibold text-slate-900">Mapping Explorer &amp; Steward Approvals</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {data?.can_decide
                 ? `Steward Mode (${data.role}) · Approve or reject pending mappings`
@@ -227,7 +227,7 @@ export function Ws2ApprovalsDrawer({ open, activeRole, onClose }: Ws2ApprovalsDr
             </select>
           </div>
 
-          {loading && <div className="text-xs text-slate-500">Loading WS2 mapping explorer from Snowflake...</div>}
+          {loading && <div className="text-xs text-slate-500">Loading mapping explorer from Snowflake...</div>}
 
           {/* Mapping Explorer Table */}
           {!loading && (
