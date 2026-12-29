@@ -57,12 +57,15 @@ export function DataValidationModal({
   onRunValidation,
 }: DataValidationModalProps) {
   const [showQuarantine, setShowQuarantine] = useState(true);
+  const [showRejections, setShowRejections] = useState(true);
 
   if (!open) return null;
 
   const summary = data?.summary || {};
   const checks = data?.checks || [];
   const quarantine = data?.quarantine || [];
+  const rejections = data?.document_rejections || [];
+  const thresholdPct = data?.rejection_threshold_pct ?? 10;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -234,6 +237,88 @@ export function DataValidationModal({
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              {/* Blocked Documents (>=10% Missing Data Gate) */}
+              <div className="rounded-xl border border-rose-200 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRejections((p) => !p)}
+                  className="w-full px-4 py-2.5 bg-rose-50/70 border-b border-rose-200 flex items-center justify-between text-left hover:bg-rose-50"
+                >
+                  <span className="text-xs font-semibold text-rose-900">
+                    Blocked Documents (&ge; {thresholdPct}% Missing Data — Not Written to Database · {rejections.length})
+                  </span>
+                  {showRejections ? (
+                    <ChevronUp className="w-4 h-4 text-rose-600" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-rose-600" />
+                  )}
+                </button>
+                {showRejections && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/60 text-slate-500">
+                          <th className="py-2 px-3 font-medium">Document Name</th>
+                          <th className="py-2 px-3 font-medium">Database Status</th>
+                          <th className="py-2 px-3 font-medium text-right">Missing %</th>
+                          <th className="py-2 px-3 font-medium">Missing Fields / Information</th>
+                          <th className="py-2 px-3 font-medium">Blocked At (UTC)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {rejections.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-5 text-center text-slate-400">
+                              No documents blocked by the &ge; {thresholdPct}% missing-data gate.
+                            </td>
+                          </tr>
+                        ) : (
+                          rejections.map((rej) => {
+                            const fields =
+                              rej.MISSING_FIELDS_LIST && rej.MISSING_FIELDS_LIST.length > 0
+                                ? rej.MISSING_FIELDS_LIST
+                                : [rej.MISSING_FIELDS];
+                            return (
+                              <tr key={rej.REJECTION_ID} className="hover:bg-rose-50/30">
+                                <td className="py-2.5 px-3 font-mono text-[11px] font-semibold text-slate-900">
+                                  {rej.FILE_NAME}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                    <XCircle className="w-3 h-3" /> Not Written to DB
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-semibold text-rose-700 tabular-nums">
+                                  {Number(rej.MISSING_PCT).toFixed(0)}%
+                                  <span className="text-[10px] font-normal text-slate-400 ml-1">
+                                    ({rej.MISSING_FIELD_COUNT}/{rej.TOTAL_EXPECTED_FIELDS})
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="flex flex-wrap gap-1">
+                                    {fields.map((f) => (
+                                      <span
+                                        key={f}
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10.5px] text-slate-700"
+                                      >
+                                        {f}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                                  {rej.REJECTED_AT_UTC || "-"}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {/* Quarantined RAW Records */}

@@ -4,6 +4,22 @@ Chronological record of workstream implementation, live Snowflake deployment, an
 
 ---
 
+## 2026-12-29 — Data Validation UI, 10% Missing-Field Document Gate & Query Stop Button
+
+1. **Data Validation Modal & API Endpoints**
+   - Added `GET /api/data-validation` and `POST /api/data-validation/run` in `ws4_agents_search/scripts/web_trial_agent.py` to expose `GOVERNANCE.DATA_VALIDATION_LOG`, `RAW.V_UPSTREAM_VALIDATION_ERRORS`, and `GOVERNANCE.DOCUMENT_INGESTION_REJECTIONS`.
+   - Added `frontend/src/components/DataValidationModal.tsx` and wired **Data Validation** into `Sidebar.tsx` and `App.tsx` (with KPI cards, 13-check table, CSV export, and **Run Validation** trigger).
+
+2. **10% Missing-Field Document Completeness Gate**
+   - Added `ws3_data_freshness/scripts/document_validator.py` (`validate_lease_document`, `log_document_rejection`) checking 10 expected lease fields; documents with `>= 10%` missing fields are blocked before stage/RAW/CURATED writes in `ingest_lease_pdf.py` and `ingest_bulk_pdfs.py`.
+   - Added `WORKPLACE_DEV.GOVERNANCE.DOCUMENT_INGESTION_REJECTIONS` and `UPSTREAM_DOCUMENT_COMPLETENESS_GATE` in `ws5_governance_evaluation/sql/07_data_validation_suite.sql`, and surfaced blocked documents (name, DB status, missing %, and missing fields) in `DataValidationModal.tsx`.
+
+3. **Query Cancellation & Role Selector Scope**
+   - Added `AbortSignal` cancellation to `askStream` (`frontend/src/api.ts`) and a **Stop** button (`Square` icon) in `Composer.tsx` / `App.tsx`.
+   - Updated `RoleSelector.tsx` to display `activeMeta.scope` under the active role title.
+
+---
+
 ## 2026-12-28 — Simplified Four-Role RBAC (`Admin`, `Leadership`, `Legal`, `Finance`)
 
 1. **Removed `WS1`–`WS5` from Selectable App Roles**

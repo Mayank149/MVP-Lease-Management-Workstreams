@@ -1,14 +1,22 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 import { getRoleLabel } from "../roleLabels";
 
 interface ComposerProps {
   onSend: (question: string) => void;
+  onStop?: () => void;
+  isSending?: boolean;
   disabled: boolean;
   activeRole: string;
 }
 
-export function Composer({ onSend, disabled, activeRole }: ComposerProps) {
+export function Composer({
+  onSend,
+  onStop,
+  isSending = false,
+  disabled,
+  activeRole,
+}: ComposerProps) {
   const [value, setValue] = useState("");
 
   const submit = () => {
@@ -45,14 +53,26 @@ export function Composer({ onSend, disabled, activeRole }: ComposerProps) {
           placeholder={`Ask about utilisation, rent, lease clauses, or data freshness as ${getRoleLabel(activeRole)}...`}
           className="flex-1 bg-transparent resize-none text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none py-1.5 max-h-32 leading-relaxed"
         />
-        <button
-          type="submit"
-          disabled={disabled || !value.trim()}
-          className="w-9 h-9 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white flex items-center justify-center transition-colors shrink-0"
-          aria-label="Send message"
-        >
-          <ArrowUp className="w-4 h-4" />
-        </button>
+        {isSending ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="w-9 h-9 rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center transition-colors shrink-0"
+            aria-label="Stop running query"
+            title="Stop running query"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={disabled || !value.trim()}
+            className="w-9 h-9 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white flex items-center justify-center transition-colors shrink-0"
+            aria-label="Send message"
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+        )}
       </form>
       <div className="max-w-4xl mx-auto mt-1.5 flex items-center justify-between text-[11px] text-slate-400 px-1">
         <span>Press Enter to send &middot; Shift + Enter for new line</span>

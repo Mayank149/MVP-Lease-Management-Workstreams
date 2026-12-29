@@ -185,10 +185,27 @@ export interface QuarantineRow {
   INGESTED_AT: string | null;
 }
 
+export interface DocumentRejectionRow {
+  REJECTION_ID: string;
+  FILE_NAME: string;
+  SOURCE_STAGE_OR_PATH: string | null;
+  MISSING_PCT: number;
+  THRESHOLD_PCT: number;
+  MISSING_FIELDS: string;
+  MISSING_FIELDS_LIST?: string[];
+  TOTAL_EXPECTED_FIELDS: number;
+  MISSING_FIELD_COUNT: number;
+  STATUS: string;
+  REASON: string | null;
+  REJECTED_AT_UTC: string | null;
+}
+
 export interface DataValidationResponse {
   summary: DataValidationSummary;
   checks: DataValidationCheck[];
   quarantine: QuarantineRow[];
+  document_rejections?: DocumentRejectionRow[];
+  rejection_threshold_pct?: number;
   role: string;
 }
 

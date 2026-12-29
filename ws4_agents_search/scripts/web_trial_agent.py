@@ -941,10 +941,58 @@ def get_data_validation(role: str | None = None) -> dict[str, Any]:
             for r in cur.fetchall():
                 quarantine.append(dict(zip(q_cols, [str(v) if v is not None else None for v in r])))
 
+            document_rejections: list[dict[str, Any]] = []
+            try:
+                cur.execute(
+                    """
+                    SELECT
+                        REJECTION_ID,
+                        FILE_NAME,
+                        SOURCE_STAGE_OR_PATH,
+                        MISSING_PCT,
+                        THRESHOLD_PCT,
+                        MISSING_FIELDS,
+                        TOTAL_EXPECTED_FIELDS,
+                        MISSING_FIELD_COUNT,
+                        STATUS,
+                        REASON,
+                        REJECTED_AT_UTC
+                    FROM WORKPLACE_DEV.GOVERNANCE.DOCUMENT_INGESTION_REJECTIONS
+                    ORDER BY REJECTED_AT_UTC DESC
+                    LIMIT 50
+                    """
+                )
+                rej_cols = [d[0] for d in cur.description]
+                for r in cur.fetchall():
+                    row_dict = dict(
+                        zip(
+                            rej_cols,
+                            [
+                                float(v)
+                                if str(type(v).__name__) == "Decimal"
+                                else (str(v) if v is not None and not isinstance(v, (bool, int, float)) else v)
+                                for v in r
+                            ],
+                        )
+                    )
+                    raw_fields = row_dict.get("MISSING_FIELDS")
+                    if isinstance(raw_fields, str):
+                        try:
+                            row_dict["MISSING_FIELDS_LIST"] = json.loads(raw_fields)
+                        except Exception:
+                            row_dict["MISSING_FIELDS_LIST"] = [f.strip() for f in raw_fields.split(",") if f.strip()]
+                    else:
+                        row_dict["MISSING_FIELDS_LIST"] = []
+                    document_rejections.append(row_dict)
+            except Exception:
+                document_rejections = []
+
         return {
             "summary": summary,
             "checks": checks,
             "quarantine": quarantine,
+            "document_rejections": document_rejections,
+            "rejection_threshold_pct": 10.0,
             "role": active_role,
         }
     except HTTPException:

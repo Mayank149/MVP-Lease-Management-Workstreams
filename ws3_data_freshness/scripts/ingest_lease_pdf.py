@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 
+from document_validator import log_document_rejection, validate_lease_document
 from dotenv import load_dotenv
 from pypdf import PdfReader
 import snowflake.connector
@@ -80,12 +81,27 @@ def ingest_pdf(
     document_version: str,
     uploaded_at: str,
     source_folder: str = "/incoming/leases/",
-) -> None:
+    threshold_pct: float = 10.0,
+) -> bool:
     if not pdf_path.exists():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
 
     content_text, page_count = extract_pdf_layout_text(pdf_path)
     file_name = pdf_path.name
+    validation = validate_lease_document(content_text, threshold_pct=threshold_pct)
+    if not validation["accepted"]:
+        conn = connect_ws3()
+        try:
+            with conn.cursor() as cur:
+                rej_id = log_document_rejection(cur, file_name, str(pdf_path), validation)
+            conn.commit()
+        finally:
+            conn.close()
+        print(
+            f"REJECTED_NOT_WRITTEN_TO_DB file={file_name} rejection_id={rej_id} "
+            f"missing_pct={validation['missing_pct']}% missing_fields={validation['missing_fields']}"
+        )
+        return False
     file_bytes = pdf_path.read_bytes()
     file_size = len(file_bytes)
     file_md5 = hashlib.md5(file_bytes).hexdigest()
@@ -227,6 +243,7 @@ def ingest_pdf(
             print(f"CHUNKS_CREATED: count={chunk_stats[0]} (index {chunk_stats[1]}..{chunk_stats[2]})")
     finally:
         conn.close()
+    return True
 
 
 def main() -> None:

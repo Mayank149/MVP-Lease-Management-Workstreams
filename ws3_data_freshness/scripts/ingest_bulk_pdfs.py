@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from document_validator import log_document_rejection, validate_lease_document
 from ingest_lease_pdf import connect_ws3, extract_pdf_layout_text
 
 
@@ -35,7 +36,7 @@ def _extract_one(row: dict[str, str], folder: Path, stage_subdir: str) -> tuple[
     )
 
 
-def ingest_folder(folder: Path, manifest_name: str = "bulk_manifest.csv") -> None:
+def ingest_folder(folder: Path, manifest_name: str = "bulk_manifest.csv", threshold_pct: float = 10.0) -> None:
     manifest_path = folder / manifest_name
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -50,6 +51,18 @@ def ingest_folder(folder: Path, manifest_name: str = "bulk_manifest.csv") -> Non
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda r: _extract_one(r, folder, stage_subdir), rows))
 
+    accepted_results = []
+    rejected_results = []
+    for r, p in results:
+        val = validate_lease_document(p[6], threshold_pct=threshold_pct)
+        if val["accepted"]:
+            accepted_results.append((r, p))
+        else:
+            rejected_results.append((r, p, val))
+
+    if rejected_results:
+        print(f"Blocked {len(rejected_results)} document(s) with >= {threshold_pct}% missing fields (will NOT be written to DB).")
+
     manifest_tuples = [
         (
             r["file_name"],
@@ -58,21 +71,29 @@ def ingest_folder(folder: Path, manifest_name: str = "bulk_manifest.csv") -> Non
             r["uploaded_at"],
             r.get("source_folder", f"/incoming/{stage_subdir}/"),
         )
-        for r, _ in results
+        for r, _ in accepted_results
     ]
-    parsed_tuples = [p for _, p in results]
+    parsed_tuples = [p for _, p in accepted_results]
     total_pages = sum(p[7] for p in parsed_tuples)
-    print(f"Local extraction finished: {len(parsed_tuples)} PDFs, {total_pages} pages total.")
+    print(f"Local extraction finished: {len(parsed_tuples)} accepted PDFs ({total_pages} pages), {len(rejected_results)} blocked.")
 
     conn = connect_ws3()
     try:
         with conn.cursor() as cur:
-            # 1. Batch upload all PDFs to @STG_WS3_LEASE_DOCS/<stage_subdir>/
-            glob_uri = (folder.resolve()).as_uri().rstrip("/") + "/*.pdf"
-            cur.execute(
-                f"PUT '{glob_uri}' @WORKPLACE_DEV.RAW.STG_WS3_LEASE_DOCS/{stage_subdir}/ "
-                "AUTO_COMPRESS=FALSE OVERWRITE=TRUE PARALLEL=8"
-            )
+            for r, p, val in rejected_results:
+                log_document_rejection(cur, p[0], str(folder / r["file_name"]), val)
+
+            if not parsed_tuples:
+                print("No accepted documents to ingest into RAW/CURATED.")
+                return
+
+            # 1. Upload only accepted PDFs to @STG_WS3_LEASE_DOCS/<stage_subdir>/
+            for _, p in accepted_results:
+                pdf_uri = (folder / p[0]).resolve().as_uri()
+                cur.execute(
+                    f"PUT '{pdf_uri}' @WORKPLACE_DEV.RAW.STG_WS3_LEASE_DOCS/{stage_subdir}/ "
+                    "AUTO_COMPRESS=FALSE OVERWRITE=TRUE"
+                )
             cur.execute("ALTER STAGE WORKPLACE_DEV.RAW.STG_WS3_LEASE_DOCS REFRESH")
 
             # 2. Batch upsert manifest rows via session temp table

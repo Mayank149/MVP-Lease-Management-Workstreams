@@ -139,8 +139,8 @@ export function RoleSelector({ roles, activeRole, onChange }: RoleSelectorProps)
               {activeMeta.title}
             </span>
           </div>
-          <div className="text-[10px] font-mono text-slate-400 truncate">
-            {activeMeta.badge} · {activeObj?.audit_access ? "Audit & Data" : "Read Only"}
+          <div className="text-[10.5px] text-slate-400 truncate">
+            {activeMeta.scope}
           </div>
         </div>
         <ChevronDown

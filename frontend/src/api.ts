@@ -29,12 +29,14 @@ export async function askStream(
     retry_attempt?: number;
     previous_answer?: string | null;
   },
-  onProgress: (ev: ProgressEvent) => void
+  onProgress: (ev: ProgressEvent) => void,
+  signal?: AbortSignal
 ): Promise<AskResponse> {
   const res = await fetch("/api/ask/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
+    signal,
   });
   if (!res.ok || !res.body) {
     const err = await res.json().catch(() => ({}));

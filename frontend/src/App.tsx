@@ -82,6 +82,7 @@ export default function App() {
   const [lineageError, setLineageError] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const auditAllowedSet = health?.audit_allowed_roles
     ? new Set(health.audit_allowed_roles)
@@ -173,10 +174,14 @@ export default function App() {
       },
     ]);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       const data = await askStream(
         { question: trimmed, thread_id: threadId, role: activeRole },
-        (ev) => setProgressEvents((prev) => [...prev, ev])
+        (ev) => setProgressEvents((prev) => [...prev, ev]),
+        controller.signal
       );
       if (data.thread_id) setThreadId(data.thread_id);
       setMessages((prev) => [
@@ -194,25 +199,35 @@ export default function App() {
       ]);
       if (canViewGovernance) refreshGovernance(activeRole);
     } catch (err) {
+      const isAborted =
+        (err instanceof DOMException && err.name === "AbortError") ||
+        controller.signal.aborted;
       const detail = err instanceof Error ? err.message : String(err);
       setMessages((prev) => [
         ...prev,
         {
           id: `e-${Date.now()}`,
           sender: "assistant",
-          text: `**Error:** ${detail}`,
+          text: isAborted
+            ? "**Stopped:** Query cancelled by user."
+            : `**Error:** ${detail}`,
           role: activeRole,
           timestamp: new Date().toISOString(),
           meta: {
-            answer_status: "ERROR",
-            answer: detail,
+            answer_status: isAborted ? "CANCELLED" : "ERROR",
+            answer: isAborted ? "Query cancelled by user." : detail,
           },
         },
       ]);
     } finally {
+      abortControllerRef.current = null;
       setIsSending(false);
       setProgressEvents([]);
     }
+  };
+
+  const handleStop = () => {
+    abortControllerRef.current?.abort();
   };
 
   const handleFeedback = async (msg: ChatMessageItem, isPositive: boolean) => {
@@ -306,6 +321,9 @@ export default function App() {
       },
     ]);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       const data = await askStream(
         {
@@ -315,7 +333,8 @@ export default function App() {
           retry_attempt: nextAttempt,
           previous_answer: msg.text,
         },
-        (ev) => setProgressEvents((prev) => [...prev, ev])
+        (ev) => setProgressEvents((prev) => [...prev, ev]),
+        controller.signal
       );
       if (data.thread_id) setThreadId(data.thread_id);
       setMessages((prev) => [
@@ -333,21 +352,30 @@ export default function App() {
       ]);
       if (canViewGovernance) refreshGovernance(activeRole);
     } catch (err) {
+      const isAborted =
+        (err instanceof DOMException && err.name === "AbortError") ||
+        controller.signal.aborted;
       const detail = err instanceof Error ? err.message : String(err);
       setMessages((prev) => [
         ...prev,
         {
           id: `e-${Date.now()}`,
           sender: "assistant",
-          text: `**Error:** ${detail}`,
+          text: isAborted
+            ? "**Stopped:** Query cancelled by user."
+            : `**Error:** ${detail}`,
           role: msg.role || activeRole,
           timestamp: new Date().toISOString(),
-          meta: { answer_status: "ERROR", answer: detail },
+          meta: {
+            answer_status: isAborted ? "CANCELLED" : "ERROR",
+            answer: isAborted ? "Query cancelled by user." : detail,
+          },
           sourceQuestion: origQuestion,
           attempt: nextAttempt,
         },
       ]);
     } finally {
+      abortControllerRef.current = null;
       setIsSending(false);
       setProgressEvents([]);
     }
@@ -614,6 +642,8 @@ export default function App() {
 
         <Composer
           onSend={handleSend}
+          onStop={handleStop}
+          isSending={isSending}
           disabled={isSending}
           activeRole={activeRole}
         />
