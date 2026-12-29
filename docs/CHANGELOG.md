@@ -17,6 +17,11 @@ Chronological record of workstream implementation, live Snowflake deployment, an
    - Persisted `activeRole`, `threadId`, `messages`, and any `inFlight` query metadata in `localStorage` (`lm_chat_session_v1`) with a 5-minute TTL after tab close (`pagehide`).
    - Added in-memory job tracking (`request_id` on `POST /api/ask/stream` + `GET /api/ask/status/{request_id}` with 10-minute TTL pruning) so refreshing mid-answer automatically restores progress events and resumes polling until the response completes (or falls back cleanly if the server restarted).
 
+4. **Lineage Provenance Fix, Demo Case 08 Prompt Alignment & Refreshed Screenshots**
+   - Fixed `NameError: name 'sql' is not defined` in `ws4_agents_search/scripts/sql_lineage.py` (`enriched.get("sql")`), restoring WS2 mapping provenance (`OK` / `available: True`).
+   - Updated `SV_WORKPLACE` guidance in `ws4_agents_search/scripts/local_trial_agent.py` with exact metric names (`TOTAL_MONTHLY_RENT`, `TOTAL_BOOKABLE_DESKS`, `RENT_PER_BOOKABLE_DESK`) and replaced the stale `LEASE-5001`–`LEASE-5004`-only note with all 104 active leases.
+   - Refreshed all 5 screenshots in `docs/images/` (replacing `lease_management_low_confidence.png` with `lease_management_data_validation.png`) and updated `README.md`.
+
 ---
 
 ## 2026-12-29 — Data Validation UI, 10% Missing-Field Document Gate & Query Stop Button

@@ -1344,7 +1344,7 @@ def enrich_lineage_with_snowflake(
                         elif is_lease_only:
                             lrows = [r for r in lrows if (r.get("source_system") or "").upper() in {"LEASE_RECORDS", "LEASE_PDF_PARSED"}]
 
-                        sql_upper = (sql or "").upper()
+                        sql_upper = str(enriched.get("sql") or "").upper()
                         b_matches = [
                             r for r in lrows
                             if (r.get("building_name") and r["building_name"].upper() in sql_upper)

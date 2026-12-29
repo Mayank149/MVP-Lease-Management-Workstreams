@@ -53,20 +53,20 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 
 ## Interface Screenshots
 
-### Home Screen, Custom Role Selector & Quick Demo Cases
+### Home Screen, Wissen Branding, 4-Role Selector & Quick Demo Cases
 ![Lease Management Assistant Home](docs/images/lease_management_home.png)
 
 ### Governed Lease Clause Response & Dotted-Underline Hover Citations
 ![LEASE-5001 Escalation Terms Response](docs/images/lease_management_chat_response.png)
 
-### Portfolio Comparison Table & Automatic Data Visualization
-![Portfolio Comparison Visual Chart](docs/images/lease_management_chart.png)
-
-### Human-in-the-Loop Low-Confidence Review
-![Low-Confidence HITL Review Bar](docs/images/lease_management_low_confidence.png)
+### Global Portfolio Comparison Table & Automatic Data Visualization
+![Global Portfolio by Region Visual Chart](docs/images/lease_management_chart.png)
 
 ### Interactive Column-Level SQL Query Lineage
 ![Interactive SQL Query Lineage](docs/images/lease_management_lineage.png)
+
+### Data Validation Suite & 10% Missing-Field Document Gate
+![Data Validation Suite Modal](docs/images/lease_management_data_validation.png)
 
 ---
 
