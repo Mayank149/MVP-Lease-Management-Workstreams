@@ -51,6 +51,67 @@ load_dotenv(override=True)
 # Admin combines WS1 platform administration + WS5 governance/audit privileges.
 AUDIT_ALLOWED_ROLES = {"ROLE_WS1_PLATFORM_ADMIN"}
 
+# In-memory store for active/recent streaming queries so a browser refresh can resume them.
+_ASK_JOB_TTL_SECONDS = 600
+_ASK_JOBS_LOCK = threading.Lock()
+_ASK_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_ask_jobs_unlocked(now: float) -> None:
+    stale = [
+        job_id
+        for job_id, job in _ASK_JOBS.items()
+        if now - float(job.get("updated_at") or job.get("started_at") or 0) > _ASK_JOB_TTL_SECONDS
+    ]
+    for job_id in stale:
+        _ASK_JOBS.pop(job_id, None)
+
+
+def _init_ask_job(request_id: str, role: str, question: str) -> None:
+    now = time.time()
+    with _ASK_JOBS_LOCK:
+        _prune_ask_jobs_unlocked(now)
+        _ASK_JOBS[request_id] = {
+            "request_id": request_id,
+            "role": role,
+            "question": question,
+            "status": "running",
+            "progress_events": [],
+            "result": None,
+            "error": None,
+            "started_at": now,
+            "updated_at": now,
+        }
+
+
+def _append_ask_job_progress(request_id: str, event: dict[str, Any]) -> None:
+    with _ASK_JOBS_LOCK:
+        job = _ASK_JOBS.get(request_id)
+        if job is None:
+            return
+        job["progress_events"].append(event)
+        job["updated_at"] = time.time()
+
+
+def _finish_ask_job(
+    request_id: str,
+    *,
+    result: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> None:
+    with _ASK_JOBS_LOCK:
+        job = _ASK_JOBS.get(request_id)
+        if job is None:
+            return
+        if error is not None:
+            job["status"] = "error"
+            job["error"] = error
+        else:
+            job["status"] = "done"
+            job["result"] = result
+        job["updated_at"] = time.time()
+
+
 app = FastAPI(title="Lease Management Assistant")
 
 
@@ -60,6 +121,7 @@ class AskRequest(BaseModel):
     role: str | None = None
     retry_attempt: int = Field(default=1, ge=1, le=3)
     previous_answer: str | None = None
+    request_id: str | None = Field(default=None, max_length=128)
 
 
 class FeedbackRequest(BaseModel):
@@ -225,18 +287,22 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
     question = req.question.strip()
     client, model, groq_key, groq_model = _get_optional_llm_config()
     eff_role = req.role or resolve_default_role()
+    req_id = (req.request_id or "").strip() or None
+    if req_id:
+        _init_ask_job(req_id, eff_role, question)
     event_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
     started = time.perf_counter()
 
     def push_progress(stage: str, message: str) -> None:
-        event_q.put(
-            {
-                "type": "progress",
-                "stage": stage,
-                "message": message,
-                "elapsed_ms": int((time.perf_counter() - started) * 1000),
-            }
-        )
+        ev = {
+            "type": "progress",
+            "stage": stage,
+            "message": message,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+        if req_id:
+            _append_ask_job_progress(req_id, ev)
+        event_q.put(ev)
 
     def worker() -> None:
         conn = None
@@ -260,6 +326,8 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
                     latency_ms=guard.get("latency_ms", 0),
                 )
                 out["role"] = eff_role
+                if req_id:
+                    _finish_ask_job(req_id, result=out)
                 event_q.put({"type": "result", "data": out})
                 return
 
@@ -282,8 +350,12 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
                 _skip_preflight=True,
             )
             out["role"] = eff_role
+            if req_id:
+                _finish_ask_job(req_id, result=out)
             event_q.put({"type": "result", "data": out})
         except Exception as exc:
+            if req_id:
+                _finish_ask_job(req_id, error=str(exc))
             event_q.put({"type": "error", "detail": str(exc)})
         finally:
             if conn is not None:
@@ -304,6 +376,26 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/ask/status/{request_id}")
+def get_ask_job_status(request_id: str) -> dict[str, Any]:
+    """Return progress events and completion status for an active/recent streaming query."""
+    now = time.time()
+    with _ASK_JOBS_LOCK:
+        _prune_ask_jobs_unlocked(now)
+        job = _ASK_JOBS.get(request_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Query job not found or expired.")
+        return {
+            "request_id": job["request_id"],
+            "role": job["role"],
+            "question": job["question"],
+            "status": job["status"],
+            "progress_events": list(job["progress_events"]),
+            "result": job["result"],
+            "error": job["error"],
+        }
 
 
 @app.post("/api/feedback")

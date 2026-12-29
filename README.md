@@ -43,8 +43,8 @@ This repository implements an end-to-end **Snowflake Context Layer MVP** for wor
 4. **Open in browser:** `http://127.0.0.1:8000`
 
 ### UI Project Structure (`frontend/`)
-- `frontend/src/App.tsx` — Top-level state, streaming orchestration, governance drawers, and modals
-- `frontend/src/api.ts` — Typed FastAPI client (including NDJSON `/api/ask/stream` & `/api/lineage`)
+- `frontend/src/App.tsx` — Top-level state, streaming orchestration, refresh-persistent session with 5-minute TTL & mid-stream resume, governance drawers, and modals
+- `frontend/src/api.ts` — Typed FastAPI client (including NDJSON `/api/ask/stream`, `/api/ask/status/{request_id}` resume polling & `/api/lineage`)
 - `frontend/src/components/` — Modular components (`Sidebar` with architectural rail styling, `RoleSelector`, `ArchitecturalBackdrop`, `TopBar`, `ChatMessage`, `MarkdownRenderer`, `ComparisonChart`, `ProgressStepper`, `Composer`, `AuditDrawer`, `FeedbackDrawer`, `DetailModal`, `MetricsModal`, `LineageModal`)
 - `frontend/src/utils/exportCsv.ts` — One-click CSV export for Audit Log, Feedback Log, and Evaluation Cases
 - `ws4_agents_search/scripts/web_trial_agent.py` — Pure FastAPI backend serving API routes and `frontend/dist/`

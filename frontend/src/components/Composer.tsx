@@ -57,7 +57,7 @@ export function Composer({
           <button
             type="button"
             onClick={onStop}
-            className="w-9 h-9 rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-9 h-9 rounded-lg bg-[#9d4f55] hover:bg-[#854046] text-white flex items-center justify-center transition-colors shrink-0 shadow-sm"
             aria-label="Stop running query"
             title="Stop running query"
           >

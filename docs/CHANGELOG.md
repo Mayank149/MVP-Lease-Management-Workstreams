@@ -4,6 +4,21 @@ Chronological record of workstream implementation, live Snowflake deployment, an
 
 ---
 
+## 2026-12-29 — Lineage Crash Fix, Muted Stop Button & Refresh-Persistent Chat Session
+
+1. **Fixed Lineage Modal White Screen Crash (`LineageModal.tsx`)**
+   - Moved `ws2Mappings` and `ws2Summary` `useMemo` hooks above the `if (!open) return null;` early return to satisfy React's Rules of Hooks (opening the modal previously crashed the tree).
+   - Guarded `lineage.ws2_mapping_lineage.mappings` safely with `ws2Mappings.length > 0`.
+
+2. **Toned Down Stop Button (`Composer.tsx`)**
+   - Changed the active-query Stop button from bright `bg-rose-600` to muted `bg-[#9d4f55] hover:bg-[#854046]`.
+
+3. **Refresh-Persistent Chat Session & Mid-Stream Query Resume (`App.tsx`, `api.ts`, `web_trial_agent.py`)**
+   - Persisted `activeRole`, `threadId`, `messages`, and any `inFlight` query metadata in `localStorage` (`lm_chat_session_v1`) with a 5-minute TTL after tab close (`pagehide`).
+   - Added in-memory job tracking (`request_id` on `POST /api/ask/stream` + `GET /api/ask/status/{request_id}` with 10-minute TTL pruning) so refreshing mid-answer automatically restores progress events and resumes polling until the response completes (or falls back cleanly if the server restarted).
+
+---
+
 ## 2026-12-29 — Data Validation UI, 10% Missing-Field Document Gate & Query Stop Button
 
 1. **Data Validation Modal & API Endpoints**

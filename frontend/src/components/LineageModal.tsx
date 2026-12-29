@@ -385,6 +385,50 @@ export function LineageModal({
     return () => window.removeEventListener("resize", recomputeEdges);
   }, [open, recomputeEdges]);
 
+  const ws2Mappings = useMemo(
+    () =>
+      lineage?.ws2_mapping_lineage?.available &&
+      Array.isArray(lineage.ws2_mapping_lineage.mappings)
+        ? lineage.ws2_mapping_lineage.mappings
+        : [],
+    [lineage]
+  );
+
+  const ws2Summary = useMemo(() => {
+    if (!ws2Mappings.length) return null;
+    const blocked = ws2Mappings.find(
+      (m) => m.evaluation?.hard_gate_failed || m.approval_status === "REJECTED"
+    );
+    if (blocked) {
+      return {
+        label: "Blocked",
+        cls: "bg-rose-100 text-rose-800 border-rose-300",
+        sample: blocked,
+      };
+    }
+    const review = ws2Mappings.find(
+      (m) =>
+        m.approval_status === "PENDING" ||
+        (m.evaluation?.overall_confidence != null &&
+          m.evaluation.overall_confidence < 90)
+    );
+    if (review) {
+      const sc = review.evaluation?.overall_confidence;
+      return {
+        label: sc != null ? `Review ${sc.toFixed(0)}%` : "Review",
+        cls: "bg-amber-100 text-amber-800 border-amber-300",
+        sample: review,
+      };
+    }
+    const first = ws2Mappings[0];
+    const sc = first.evaluation?.overall_confidence ?? first.confidence_score;
+    return {
+      label: sc != null ? `${sc.toFixed(0)}%` : "Approved",
+      cls: "bg-emerald-100 text-emerald-800 border-emerald-300",
+      sample: first,
+    };
+  }, [ws2Mappings]);
+
   if (!open) return null;
 
   const primaryEntry = selectedFocus.matchedEntries[0] || null;
@@ -405,39 +449,6 @@ export function LineageModal({
   ]);
   const isWs2MappedColumn = (colName: string) =>
     WS2_MAPPED_COLUMNS.has(String(colName || "").trim().toUpperCase());
-
-  const ws2Mappings = lineage?.ws2_mapping_lineage?.available
-    ? lineage.ws2_mapping_lineage.mappings || []
-    : [];
-  const ws2Summary = useMemo(() => {
-    if (!ws2Mappings.length) return null;
-    const blocked = ws2Mappings.find(
-      (m) => m.evaluation?.hard_gate_failed || m.approval_status === "REJECTED"
-    );
-    if (blocked) {
-      return { label: "Blocked", cls: "bg-rose-100 text-rose-800 border-rose-300", sample: blocked };
-    }
-    const review = ws2Mappings.find(
-      (m) =>
-        m.approval_status === "PENDING" ||
-        (m.evaluation?.overall_confidence != null && m.evaluation.overall_confidence < 90)
-    );
-    if (review) {
-      const sc = review.evaluation?.overall_confidence;
-      return {
-        label: sc != null ? `Review ${sc.toFixed(0)}%` : "Review",
-        cls: "bg-amber-100 text-amber-800 border-amber-300",
-        sample: review,
-      };
-    }
-    const first = ws2Mappings[0];
-    const sc = first.evaluation?.overall_confidence ?? first.confidence_score;
-    return {
-      label: sc != null ? `${sc.toFixed(0)}%` : "Approved",
-      cls: "bg-emerald-100 text-emerald-800 border-emerald-300",
-      sample: first,
-    };
-  }, [ws2Mappings]);
 
   const selectedColName = selectedColId ? selectedColId.split("::")[1] || "" : "";
   const showWs2ColDetails = Boolean(selectedColId && isWs2MappedColumn(selectedColName) && ws2Summary);
@@ -1133,12 +1144,12 @@ export function LineageModal({
                     4. Query Output ({activeRec?.row_count ?? 0} rows)
                   </span>
                 </div>
-                {lineage?.ws2_mapping_lineage?.available && lineage.ws2_mapping_lineage.mappings.length > 0 ? (
+                {ws2Mappings.length > 0 ? (
                   <div className="mt-2.5 pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className="font-semibold text-slate-500 mr-1">
-                      Query-Scoped Canonical Mappings ({lineage.ws2_mapping_lineage.mappings.length}):
+                      Query-Scoped Canonical Mappings ({ws2Mappings.length}):
                     </span>
-                    {lineage.ws2_mapping_lineage.mappings.slice(0, 6).map((m) => {
+                    {ws2Mappings.slice(0, 6).map((m) => {
                       const score = m.evaluation?.overall_confidence ?? m.confidence_score;
                       return (
                         <span

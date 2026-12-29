@@ -21,6 +21,27 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return jsonOrThrow<HealthResponse>(await fetch("/health"));
 }
 
+export interface AskJobStatusResponse {
+  request_id: string;
+  role: string;
+  question: string;
+  status: "running" | "done" | "error";
+  progress_events: ProgressEvent[];
+  result: AskResponse | null;
+  error: string | null;
+}
+
+export async function fetchAskJobStatus(
+  requestId: string,
+  signal?: AbortSignal
+): Promise<AskJobStatusResponse | null> {
+  const res = await fetch(`/api/ask/status/${encodeURIComponent(requestId)}`, {
+    signal,
+  });
+  if (res.status === 404) return null;
+  return jsonOrThrow<AskJobStatusResponse>(res);
+}
+
 export async function askStream(
   params: {
     question: string;
@@ -28,6 +49,7 @@ export async function askStream(
     role: string;
     retry_attempt?: number;
     previous_answer?: string | null;
+    request_id?: string;
   },
   onProgress: (ev: ProgressEvent) => void,
   signal?: AbortSignal

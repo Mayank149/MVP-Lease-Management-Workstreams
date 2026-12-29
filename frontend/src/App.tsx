@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, Database, ShieldCheck, Sparkles } from "lucide-react";
 import {
   askStream,
+  fetchAskJobStatus,
   fetchDataValidation,
   fetchFeedbacks,
   fetchHealth,
@@ -38,15 +39,77 @@ import type {
 } from "./types";
 
 const DEFAULT_AUDIT_ROLES = new Set(["ROLE_WS1_PLATFORM_ADMIN"]);
+const SESSION_STORAGE_KEY = "lm_chat_session_v1";
+const SESSION_TTL_MS = 5 * 60 * 1000; // Clear 5 minutes after closing tab / inactivity
+
+interface InFlightRequest {
+  requestId: string;
+  question: string;
+  role: string;
+  attempt: number;
+  startedAt: number;
+  progressEvents: ProgressEvent[];
+}
+
+interface StoredSession {
+  activeRole?: string;
+  threadId?: string | null;
+  messages?: ChatMessageItem[];
+  inFlight?: InFlightRequest | null;
+  savedAt: number;
+  closedAt?: number;
+}
+
+function makeRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function loadStoredSession(): StoredSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredSession;
+    const refTime = parsed.closedAt || parsed.savedAt || 0;
+    if (!refTime || Date.now() - refTime > SESSION_TTL_MS) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
+  const initialSessionRef = useRef<StoredSession | null | undefined>(undefined);
+  if (initialSessionRef.current === undefined) {
+    initialSessionRef.current = loadStoredSession();
+  }
+  const initialSession = initialSessionRef.current;
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState(false);
-  const [activeRole, setActiveRole] = useState("ROLE_WS1_PLATFORM_ADMIN");
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
-  const [isSending, setIsSending] = useState(false);
-  const [progressEvents, setProgressEvents] = useState<ProgressEvent[]>([]);
+  const [activeRole, setActiveRole] = useState(
+    initialSession?.activeRole || "ROLE_WS1_PLATFORM_ADMIN"
+  );
+  const [threadId, setThreadId] = useState<string | null>(
+    initialSession?.threadId ?? null
+  );
+  const [messages, setMessages] = useState<ChatMessageItem[]>(
+    Array.isArray(initialSession?.messages) ? initialSession.messages : []
+  );
+  const [inFlight, setInFlight] = useState<InFlightRequest | null>(
+    initialSession?.inFlight ?? null
+  );
+  const [isSending, setIsSending] = useState(Boolean(initialSession?.inFlight));
+  const [progressEvents, setProgressEvents] = useState<ProgressEvent[]>(
+    Array.isArray(initialSession?.inFlight?.progressEvents)
+      ? initialSession.inFlight.progressEvents
+      : []
+  );
 
   // Governance drawers & modals (Admin only)
   const [auditOpen, setAuditOpen] = useState(false);
@@ -83,6 +146,7 @@ export default function App() {
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const resumedRef = useRef(false);
 
   const auditAllowedSet = health?.audit_allowed_roles
     ? new Set(health.audit_allowed_roles)
@@ -94,13 +158,188 @@ export default function App() {
       .then((h) => {
         setHealth(h);
         const validRoles = new Set((h.roles || []).map((r) => r.role));
-        if (h.default_role && validRoles.has(h.default_role)) {
-          setActiveRole(h.default_role);
-        } else if (h.roles && h.roles.length > 0) {
-          setActiveRole(h.roles[0].role);
-        }
+        setActiveRole((prev) => {
+          if (prev && validRoles.has(prev)) return prev;
+          if (h.default_role && validRoles.has(h.default_role)) return h.default_role;
+          if (h.roles && h.roles.length > 0) return h.roles[0].role;
+          return prev;
+        });
       })
       .catch(() => setHealthError(true));
+  }, []);
+
+  // Persist active chat (and any in-flight query metadata) across refreshes;
+  // expire after SESSION_TTL_MS once tab closes.
+  useEffect(() => {
+    try {
+      if (messages.length === 0 && !threadId && !inFlight) {
+        window.localStorage.removeItem(SESSION_STORAGE_KEY);
+        return;
+      }
+      const payload: StoredSession = {
+        activeRole,
+        threadId,
+        messages,
+        inFlight: inFlight
+          ? { ...inFlight, progressEvents }
+          : null,
+        savedAt: Date.now(),
+      };
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota / storage errors
+    }
+  }, [activeRole, threadId, messages, inFlight, progressEvents]);
+
+  useEffect(() => {
+    const markClosed = () => {
+      try {
+        const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as StoredSession;
+        parsed.closedAt = Date.now();
+        window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    const clearClosed = () => {
+      try {
+        const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as StoredSession;
+        if (parsed.closedAt) {
+          delete parsed.closedAt;
+          parsed.savedAt = Date.now();
+          window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(parsed));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    clearClosed();
+    window.addEventListener("pagehide", markClosed);
+    return () => {
+      window.removeEventListener("pagehide", markClosed);
+    };
+  }, []);
+
+  // Resume polling an in-flight query if the browser refreshed mid-stream
+  useEffect(() => {
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    const pending = initialSession?.inFlight;
+    if (!pending) return;
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let stopped = false;
+
+    const poll = async () => {
+      while (!stopped && !controller.signal.aborted) {
+        try {
+          const job = await fetchAskJobStatus(pending.requestId, controller.signal);
+          if (!job) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `e-${Date.now()}`,
+                sender: "assistant",
+                text: "**Interrupted:** The page refreshed and the backend no longer has this in-progress query.",
+                role: pending.role,
+                timestamp: new Date().toISOString(),
+                meta: {
+                  answer_status: "ERROR",
+                  answer: "Query interrupted by refresh.",
+                },
+                sourceQuestion: pending.question,
+                attempt: pending.attempt,
+              },
+            ]);
+            break;
+          }
+          if (Array.isArray(job.progress_events) && job.progress_events.length > 0) {
+            setProgressEvents(job.progress_events);
+          }
+          if (job.status === "done" && job.result) {
+            const data = job.result;
+            if (data.thread_id) setThreadId(data.thread_id);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `a-${Date.now()}`,
+                sender: "assistant",
+                text: data.answer || "(empty response)",
+                role: data.role || pending.role,
+                timestamp: new Date().toISOString(),
+                meta: data,
+                sourceQuestion: pending.question,
+                attempt: data.retry_attempt ?? pending.attempt,
+              },
+            ]);
+            if (auditAllowedSet.has(pending.role)) refreshGovernance(pending.role);
+            break;
+          }
+          if (job.status === "error") {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `e-${Date.now()}`,
+                sender: "assistant",
+                text: `**Error:** ${job.error || "Assistant request failed"}`,
+                role: pending.role,
+                timestamp: new Date().toISOString(),
+                meta: {
+                  answer_status: "ERROR",
+                  answer: job.error || "Assistant request failed",
+                },
+                sourceQuestion: pending.question,
+                attempt: pending.attempt,
+              },
+            ]);
+            break;
+          }
+        } catch (err) {
+          const isAborted =
+            (err instanceof DOMException && err.name === "AbortError") ||
+            controller.signal.aborted;
+          if (isAborted) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `e-${Date.now()}`,
+                sender: "assistant",
+                text: "**Stopped:** Query cancelled by user.",
+                role: pending.role,
+                timestamp: new Date().toISOString(),
+                meta: {
+                  answer_status: "CANCELLED",
+                  answer: "Query cancelled by user.",
+                },
+                sourceQuestion: pending.question,
+                attempt: pending.attempt,
+              },
+            ]);
+            break;
+          }
+          // Transient error — retry on next tick
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!stopped) {
+        abortControllerRef.current = null;
+        setInFlight(null);
+        setIsSending(false);
+        setProgressEvents([]);
+      }
+    };
+
+    void poll();
+    return () => {
+      stopped = true;
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const refreshGovernance = useCallback(async (role: string) => {
@@ -163,23 +402,38 @@ export default function App() {
       role: activeRole,
       timestamp: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, userMsg]);
-    setIsSending(true);
-    setProgressEvents([
+    const requestId = makeRequestId();
+    const initialProgress: ProgressEvent[] = [
       {
         type: "progress",
         stage: "start",
         message: "Preparing governed Snowflake request...",
         elapsed_ms: 0,
       },
-    ]);
+    ];
+    setMessages((prev) => [...prev, userMsg]);
+    setIsSending(true);
+    setProgressEvents(initialProgress);
+    setInFlight({
+      requestId,
+      question: trimmed,
+      role: activeRole,
+      attempt: 1,
+      startedAt: Date.now(),
+      progressEvents: initialProgress,
+    });
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     try {
       const data = await askStream(
-        { question: trimmed, thread_id: threadId, role: activeRole },
+        {
+          question: trimmed,
+          thread_id: threadId,
+          role: activeRole,
+          request_id: requestId,
+        },
         (ev) => setProgressEvents((prev) => [...prev, ev]),
         controller.signal
       );
@@ -221,6 +475,7 @@ export default function App() {
       ]);
     } finally {
       abortControllerRef.current = null;
+      setInFlight(null);
       setIsSending(false);
       setProgressEvents([]);
     }
@@ -311,15 +566,25 @@ export default function App() {
     if (!origQuestion) return;
     const nextAttempt = Math.min(3, (msg.attempt ?? 1) + 1);
 
-    setIsSending(true);
-    setProgressEvents([
+    const requestId = makeRequestId();
+    const initialProgress: ProgressEvent[] = [
       {
         type: "progress",
         stage: "hitl_retry",
         message: `Reprocessing with an alternative approach (attempt ${nextAttempt}/3)...`,
         elapsed_ms: 0,
       },
-    ]);
+    ];
+    setIsSending(true);
+    setProgressEvents(initialProgress);
+    setInFlight({
+      requestId,
+      question: origQuestion,
+      role: msg.role || activeRole,
+      attempt: nextAttempt,
+      startedAt: Date.now(),
+      progressEvents: initialProgress,
+    });
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -332,6 +597,7 @@ export default function App() {
           role: msg.role || activeRole,
           retry_attempt: nextAttempt,
           previous_answer: msg.text,
+          request_id: requestId,
         },
         (ev) => setProgressEvents((prev) => [...prev, ev]),
         controller.signal
@@ -376,6 +642,7 @@ export default function App() {
       ]);
     } finally {
       abortControllerRef.current = null;
+      setInFlight(null);
       setIsSending(false);
       setProgressEvents([]);
     }
@@ -479,9 +746,16 @@ export default function App() {
   };
 
   const handleNewChat = () => {
+    abortControllerRef.current?.abort();
+    setInFlight(null);
     setThreadId(null);
     setMessages([]);
     setProgressEvents([]);
+    try {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   return (
