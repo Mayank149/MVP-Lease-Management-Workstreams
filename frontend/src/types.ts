@@ -9,6 +9,26 @@ export interface RoleInfo {
   configured_user: string;
 }
 
+export interface Ws2QueryMappingItem {
+  source_system: string;
+  source_code: string;
+  source_location: string;
+  canonical_location: string;
+  match_method?: string;
+  confidence_score: number | null;
+  approval_status: string;
+  evaluation_complete?: boolean;
+  usage_category?: "used_in_results" | "evaluated" | "related";
+  evaluation?: Ws2ConfidenceEvaluation;
+  downstream_views?: string[];
+  semantic_checks?: {
+    building_exists_active: "Passed" | "Failed" | "Not Evaluated";
+    floor_exists_active: "Passed" | "Failed" | "Not Evaluated";
+    building_floor_relationship: "Passed" | "Failed" | "Not Evaluated";
+    semantic_view_consistency: "Passed" | "Failed" | "Not Evaluated";
+  };
+}
+
 export interface HealthResponse {
   status: string;
   model: string;
@@ -55,6 +75,7 @@ export interface AskResponse {
   citations?: Array<Record<string, unknown>>;
   freshness_status?: string | null;
   confidence_score?: number | null;
+  ws2_mappings?: Ws2QueryMappingItem[];
   confidence_label?: string | null;
   confidence_reasons?: string[];
   retry_attempt?: number;
@@ -281,6 +302,7 @@ export interface Ws2MappingProvenanceItem {
   floor_id: string;
   floor_name?: string;
   confidence_score?: number | null;
+  ws2_mappings?: Ws2QueryMappingItem[];
   match_method?: string;
   approval_status?: string;
   validation_version?: string;
@@ -335,6 +357,7 @@ export interface Ws2ApprovalItem {
   proposed_floor_name?: string | null;
   match_method?: string;
   confidence_score?: number | null;
+  ws2_mappings?: Ws2QueryMappingItem[];
   checkpoint_summary?: string | null;
   hard_gate_reason?: string | null;
   approval_status: string;

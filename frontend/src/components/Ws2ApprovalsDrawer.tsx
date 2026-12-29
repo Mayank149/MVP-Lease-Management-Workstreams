@@ -6,10 +6,11 @@ import type { Ws2ApprovalItem, Ws2ApprovalQueueResponse } from "../types";
 interface Ws2ApprovalsDrawerProps {
   open: boolean;
   activeRole: string;
+  initialSelectedKey?: string | null;
   onClose: () => void;
 }
 
-export function Ws2ApprovalsDrawer({ open, activeRole, onClose }: Ws2ApprovalsDrawerProps) {
+export function Ws2ApprovalsDrawer({ open, activeRole, initialSelectedKey, onClose }: Ws2ApprovalsDrawerProps) {
   const [data, setData] = useState<Ws2ApprovalQueueResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,8 +84,8 @@ export function Ws2ApprovalsDrawer({ open, activeRole, onClose }: Ws2ApprovalsDr
   const handleDecision = async (sourceSystem: string, sourceCode: string, decision: "APPROVE" | "REJECT") => {
     const key = `${sourceSystem}::${sourceCode}`;
     const notes = (notesMap[key] || "").trim();
-    if (!notes) {
-      setError("A steward reason/comment is required before submitting.");
+    if (decision === "REJECT" && !notes) {
+      setError("A meaningful steward reason/comment is required when rejecting a mapping.");
       return;
     }
     setBusyKey(key);

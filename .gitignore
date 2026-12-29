@@ -23,3 +23,4 @@ run.sh
 
 # Local design/reference docs (do not push)
 ws2_semantics/docs/WS2_Confidence_Scoring_and_Human_Approval_Design.docx
+ws2_semantics/docs/requirement.txt

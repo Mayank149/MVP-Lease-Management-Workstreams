@@ -32,13 +32,6 @@ export function TopBar({ threadId, activeRole, health, healthError, onOpenWs2App
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0">
-        <button
-          type="button"
-          onClick={onOpenWs2Approvals}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-50 border border-brand-200 text-brand-700 hover:bg-brand-100 text-[11.5px] font-medium transition-colors"
-        >
-          Approvals
-        </button>
         <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[11.5px] font-medium">
           <Database className="w-3.5 h-3.5 text-brand-600" />
           {getRoleLabel(activeRole)}

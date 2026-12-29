@@ -281,6 +281,124 @@ def ask_agent(req: AskRequest) -> dict[str, Any]:
             conn.close()
 
 
+def _extract_query_ws2_mappings(conn: Any, sql_queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return deduplicated WS2 mappings with usage_category (used_in_results / evaluated / related) and semantic checks."""
+    if not sql_queries:
+        return []
+    sql_blob = " ".join(str(q.get("sql") or "") for q in sql_queries).upper()
+    total_rows = sum(int(q.get("row_count") or 0) for q in sql_queries)
+    ws2_markers = (
+        "SV_UTILISATION",
+        "SV_LEASING",
+        "SV_WORKPLACE",
+        "V_OCCUPANCY_",
+        "V_LEASES_",
+        "V_LEASE_",
+        "V_WORKPLACE_FLOOR_SUMMARY",
+        "LOCATION_CROSSWALK",
+    )
+    if not any(m in sql_blob for m in ws2_markers):
+        return []
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM WORKPLACE_DEV.REFERENCE.V_CROSSWALK_APPROVAL_QUEUE")
+            cols = [d[0].lower() for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+            cur.execute("SELECT BUILDING_ID, BUILDING_NAME, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.BUILDINGS")
+            bldg_meta = {r[0]: {"name": r[1], "active": bool(r[2])} for r in cur.fetchall()}
+
+            cur.execute("SELECT FLOOR_ID, BUILDING_ID, FLOOR_NAME, IS_ACTIVE FROM WORKPLACE_DEV.REFERENCE.FLOORS")
+            flr_meta = {r[0]: {"building_id": r[1], "name": r[2], "active": bool(r[3])} for r in cur.fetchall()}
+
+        pair_counts: dict[tuple[str, str], int] = {}
+        seen_keys: set[tuple[str, str]] = set()
+        unique_rows: list[dict[str, Any]] = []
+        for rec in rows:
+            key = (str(rec.get("source_system") or "").upper(), str(rec.get("source_code") or "").upper())
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            unique_rows.append(rec)
+            pb, pf = rec.get("proposed_building_id"), rec.get("proposed_floor_id")
+            if pb and pf:
+                pair_counts[(pb, pf)] = pair_counts.get((pb, pf), 0) + 1
+
+        matched: list[dict[str, Any]] = []
+        for rec in unique_rows:
+            tokens = [
+                rec.get("source_code"),
+                rec.get("proposed_building_id"),
+                rec.get("proposed_building_name"),
+                rec.get("proposed_floor_id"),
+                rec.get("proposed_floor_name"),
+            ]
+            token_hit = any(t and str(t).upper() in sql_blob for t in tokens)
+            if not token_hit:
+                continue
+
+            pb, pf = rec.get("proposed_building_id"), rec.get("proposed_floor_id")
+            b_info = bldg_meta.get(pb) if pb else None
+            f_info = flr_meta.get(pf) if pf else None
+            b_ok = bool(b_info and b_info["active"])
+            f_ok = bool(f_info and f_info["active"])
+            rel_ok = bool(f_info and pb and f_info["building_id"] == pb)
+
+            ev = evaluate_candidate(
+                source_system=rec.get("source_system"),
+                source_code=rec.get("source_code"),
+                source_building_name=rec.get("source_building_name"),
+                source_floor_name=rec.get("source_floor_name"),
+                proposed_building_id=pb,
+                proposed_floor_id=pf,
+                match_method=rec.get("match_method"),
+                building_exists=b_info is not None,
+                building_active=b_ok,
+                floor_exists=f_info is not None,
+                floor_active=f_ok,
+                floor_belongs_to_building=rel_ok,
+                cross_source_support_count=pair_counts.get((pb, pf), 0) if (pb and pf) else 0,
+            )
+            impact = get_downstream_impact(rec.get("source_system"))
+            usage_category = "used_in_results" if total_rows > 0 else "evaluated"
+            matched.append(
+                {
+                    "source_system": rec.get("source_system"),
+                    "source_code": rec.get("source_code"),
+                    "source_location": " / ".join(
+                        p for p in (rec.get("source_building_name"), rec.get("source_floor_name")) if p
+                    )
+                    or rec.get("source_code"),
+                    "canonical_location": " / ".join(
+                        p
+                        for p in (
+                            rec.get("proposed_building_name") or pb,
+                            rec.get("proposed_floor_name") or pf,
+                        )
+                        if p
+                    )
+                    or "Unmapped",
+                    "match_method": rec.get("match_method") or "UNKNOWN",
+                    "confidence_score": ev.overall_confidence,
+                    "approval_status": rec.get("approval_status") or "PENDING",
+                    "evaluation_complete": ev.evaluation_complete,
+                    "usage_category": usage_category,
+                    "evaluation": ev.to_dict(),
+                    "downstream_views": impact.get("semantic_views", []),
+                    "semantic_checks": {
+                        "building_exists_active": "Passed" if b_ok else ("Failed" if pb else "Not Evaluated"),
+                        "floor_exists_active": "Passed" if f_ok else ("Failed" if pf else "Not Evaluated"),
+                        "building_floor_relationship": "Passed" if rel_ok else ("Failed" if (pb and pf) else "Not Evaluated"),
+                        "semantic_view_consistency": "Passed" if (ev.semantic_integrity == 100.0) else ("Failed" if ev.hard_gate_failed else "Not Evaluated"),
+                    },
+                }
+            )
+        return matched
+    except Exception:
+        return []
+
+
 @app.post("/api/ask/stream")
 def ask_agent_stream(req: AskRequest) -> StreamingResponse:
     """Stream real-time background progress events (NDJSON) followed by final answer."""
@@ -350,6 +468,7 @@ def ask_agent_stream(req: AskRequest) -> StreamingResponse:
                 _skip_preflight=True,
             )
             out["role"] = eff_role
+            out["ws2_mappings"] = _extract_query_ws2_mappings(conn, out.get("sql_queries") or [])
             if req_id:
                 _finish_ask_job(req_id, result=out)
             event_q.put({"type": "result", "data": out})
@@ -614,8 +733,9 @@ def post_ws2_mapping_decision(source_system: str, source_code: str, req: Ws2Deci
     decision = req.decision.strip().upper()
     if decision not in {"APPROVE", "REJECT"}:
         raise HTTPException(status_code=400, detail="decision must be APPROVE or REJECT.")
-    if not req.notes.strip():
-        raise HTTPException(status_code=400, detail="A review reason/comment is required.")
+    if decision == "REJECT" and not req.notes.strip():
+        raise HTTPException(status_code=400, detail="A meaningful reason/comment is required when rejecting a mapping.")
+    effective_notes = req.notes.strip() or "Approved by steward"
 
     conn = None
     try:
@@ -646,7 +766,7 @@ def post_ws2_mapping_decision(source_system: str, source_code: str, req: Ws2Deci
                     decision,
                     req.building_id.strip() if req.building_id else None,
                     req.floor_id.strip() if req.floor_id else None,
-                    req.notes.strip(),
+                    effective_notes,
                 ),
             )
             res_row = cur.fetchone()

@@ -17,6 +17,7 @@ interface ChatMessageProps {
   message: ChatMessageItem;
   onFeedback: (msg: ChatMessageItem, isPositive: boolean) => void;
   onInspectLineage: (sqlRecs: SqlExecutionRecord[], role: string) => void;
+  onOpenWs2Mapping?: (mappingKey: string) => void;
   onHitlVerify?: (msg: ChatMessageItem) => void;
   onHitlRetry?: (msg: ChatMessageItem) => void;
   onHitlFlag?: (msg: ChatMessageItem) => void;
@@ -51,6 +52,7 @@ export function ChatMessage({
   message,
   onFeedback,
   onInspectLineage,
+  onOpenWs2Mapping,
   onHitlVerify,
   onHitlRetry,
   onHitlFlag,
@@ -138,6 +140,164 @@ export function ChatMessage({
 
         {/* Body */}
         <MarkdownRenderer content={message.text} citations={m?.citations || []} />
+
+        {/* Data Mapping Reliability (WS2 query-specific provenance, grouped by canonical location) */}
+        {m?.ws2_mappings && m.ws2_mappings.length > 0 && (() => {
+          const mappings = m.ws2_mappings;
+          const usedCount = mappings.filter((x) => (x.usage_category || "used_in_results") === "used_in_results").length;
+          const evalCount = mappings.length;
+          const pendingCount = mappings.filter((x) => x.approval_status === "PENDING").length;
+
+          const byLocation = new Map<string, typeof mappings>();
+          for (const item of mappings) {
+            const loc = item.canonical_location || "Unmapped";
+            const arr = byLocation.get(loc) || [];
+            arr.push(item);
+            byLocation.set(loc, arr);
+          }
+          const locationGroups = Array.from(byLocation.entries());
+
+          const statusFor = (st: string) =>
+            st === "AUTO_APPROVED" || st === "APPROVED"
+              ? "Approved"
+              : st === "PENDING"
+              ? "Pending Review"
+              : st === "REJECTED"
+              ? "Rejected"
+              : "Unresolved";
+
+          const badgeFor = (label: string) =>
+            label === "Approved"
+              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+              : label === "Pending Review"
+              ? "bg-amber-50 text-amber-800 border-amber-300"
+              : "bg-rose-50 text-rose-700 border-rose-200";
+
+          return (
+          <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+            <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-slate-700 font-medium">
+              <span>
+                Data Mapping Reliability · {locationGroups.length} canonical {locationGroups.length === 1 ? "location" : "locations"} resolved | {evalCount} source {evalCount === 1 ? "record" : "records"} evaluated | {usedCount} used in results
+                {pendingCount > 0 ? ` | ${pendingCount} awaiting review` : ""}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {pendingCount > 0 ? "Steward review required" : usedCount === 0 ? "No matching records" : "All resolved"}
+              </span>
+            </summary>
+            <div className="mt-2 space-y-2">
+              {locationGroups.map(([locName, items]) => {
+                const systems = Array.from(new Set(items.map((i) => i.source_system))).join(", ");
+                const scores = items.map((i) => i.confidence_score).filter((s): s is number => s != null);
+                const avgScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+                const locStatus = items.some((i) => i.approval_status === "PENDING")
+                  ? "Pending Review"
+                  : items.some((i) => i.approval_status === "REJECTED")
+                  ? "Rejected"
+                  : "Approved";
+
+                return (
+                  <details key={locName} className="rounded-md bg-white border border-slate-200 px-2.5 py-2">
+                    <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900">{locName}</span>
+                        <span className="text-slate-500 ml-2">
+                          {items.length} {items.length === 1 ? "source record" : "source records"} ({systems})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-slate-600 font-medium">
+                          {avgScore != null ? `${avgScore.toFixed(1)}%` : "Not evaluated"}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${badgeFor(locStatus)}`}>
+                          {locStatus}
+                        </span>
+                      </div>
+                    </summary>
+
+                    <div className="mt-2 pt-2 border-t border-slate-100 space-y-2">
+                      {items.map((wm) => {
+                        const statusLabel = statusFor(wm.approval_status || "PENDING");
+                        const ev = wm.evaluation;
+                        const fmt = (v: number | null | undefined, w: number) =>
+                          v != null ? `${v.toFixed(1)}% (weighted ${(v * w).toFixed(1)})` : "Not evaluated";
+                        return (
+                          <div
+                            key={`${wm.source_system}::${wm.source_code}`}
+                            className="rounded border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-mono text-[11px] font-semibold text-slate-800">{wm.source_system}</span>
+                                <span className="text-slate-500 mx-1">·</span>
+                                <span className="text-slate-700">{wm.source_location}</span>
+                                <span className="text-slate-400 mx-1">&rarr;</span>
+                                <span className="font-medium text-slate-900">{wm.canonical_location}</span>
+                                <span className="text-slate-500 ml-1.5">
+                                  ({wm.match_method || "N/A"} · {wm.confidence_score != null ? `${wm.confidence_score.toFixed(1)}%` : "Not evaluated"})
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10.5px] text-slate-500">
+                                  {wm.usage_category === "evaluated"
+                                    ? "Evaluated"
+                                    : wm.usage_category === "related"
+                                    ? "Related"
+                                    : "Used in results"}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${badgeFor(statusLabel)}`}>
+                                  {statusLabel}
+                                </span>
+                                {onOpenWs2Mapping && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenWs2Mapping(`${wm.source_system}::${wm.source_code}`)}
+                                    className="text-[11px] font-medium text-brand-700 hover:underline"
+                                  >
+                                    Inspect
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <details className="text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
+                              <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900">
+                                How was this confidence calculated?
+                              </summary>
+                              <div className="mt-1.5 space-y-1.5 pl-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                                  <div>Mapping Evidence (40%): <strong>{fmt(ev?.mapping_evidence, 0.4)}</strong></div>
+                                  <div>Source Validity (20%): <strong>{fmt(ev?.source_validity, 0.2)}</strong></div>
+                                  <div>Cross-Source Consistency (25%): <strong>{fmt(ev?.cross_source_consistency, 0.25)}</strong></div>
+                                  <div>Semantic Integrity (15%): <strong>{fmt(ev?.semantic_integrity, 0.15)}</strong></div>
+                                </div>
+                                <div className="text-slate-500">
+                                  Method: <strong>{wm.match_method || "N/A"}</strong> · Overall:{" "}
+                                  <strong>{wm.confidence_score != null ? `${wm.confidence_score.toFixed(2)}%` : "Not evaluated"}</strong>
+                                </div>
+                                {wm.semantic_checks && (
+                                  <div className="pt-1 border-t border-slate-200/70">
+                                    <div className="font-medium text-slate-700 mb-0.5">How did the semantic layer contribute?</div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10.5px]">
+                                      <div>Canonical building: <strong>{wm.semantic_checks.building_exists_active}</strong></div>
+                                      <div>Canonical floor: <strong>{wm.semantic_checks.floor_exists_active}</strong></div>
+                                      <div>Building-floor link: <strong>{wm.semantic_checks.building_floor_relationship}</strong></div>
+                                      <div>Semantic views ({(wm.downstream_views || []).map((v) => v.replace("SEMANTIC.", "")).join(", ") || "SV_WORKPLACE"}): <strong>{wm.semantic_checks.semantic_view_consistency}</strong></div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </details>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </details>
+          );
+        })()}
 
         {/* Human-in-the-Loop Low-Confidence Review */}
         {showHitlBanner && (

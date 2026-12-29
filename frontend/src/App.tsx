@@ -115,6 +115,7 @@ export default function App() {
   const [auditOpen, setAuditOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [ws2ApprovalsOpen, setWs2ApprovalsOpen] = useState(false);
+  const [ws2InitialKey, setWs2InitialKey] = useState<string | null>(null);
   const [traces, setTraces] = useState<AuditRecord[]>([]);
   const [feedbacks, setFeedbacks] = useState<AuditRecord[]>([]);
   const [loadingTraces, setLoadingTraces] = useState(false);
@@ -943,7 +944,11 @@ export default function App() {
       <Ws2ApprovalsDrawer
         open={ws2ApprovalsOpen}
         activeRole={activeRole}
-        onClose={() => setWs2ApprovalsOpen(false)}
+        initialSelectedKey={ws2InitialKey}
+        onClose={() => {
+          setWs2ApprovalsOpen(false);
+          setWs2InitialKey(null);
+        }}
       />
       <DetailModal
         record={selectedRecord}
